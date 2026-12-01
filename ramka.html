@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Qo'l ramka — kamera effekti</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#0b0b0d;color:#f2f2f2;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000}
+  #out{width:100%;height:100%;object-fit:cover;transform:scaleX(-1);display:block}
+  video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:28px;text-align:center;background:radial-gradient(circle at 50% 30%,#12351f,#0b0b0d 70%);z-index:5}
+  #start h1{font-size:30px;letter-spacing:.5px}
+  #start p{max-width:340px;line-height:1.5;color:#b9c4bc;font-size:15px}
+  .frameIcon{width:150px;height:100px;border:2px solid #6dff3a;border-radius:2px;background:linear-gradient(160deg,#0a7a35,#1fd660);position:relative;box-shadow:0 0 40px #1fd66055}
+  .frameIcon::before,.frameIcon::after{content:"✋";position:absolute;font-size:34px}
+  .frameIcon::before{left:-26px;top:-26px}
+  .frameIcon::after{right:-26px;bottom:-26px}
+  button{font:inherit;border:0;cursor:pointer;color:#06140a;background:#6dff3a;font-weight:700;padding:14px 26px;border-radius:999px;font-size:16px}
+  button:active{transform:scale(.97)}
+  #msg{min-height:22px;font-size:14px;color:#ffd27a}
+  #hint{position:fixed;left:50%;top:max(14px,env(safe-area-inset-top));transform:translateX(-50%);background:#000a;padding:8px 14px;border-radius:999px;font-size:14px;z-index:3;transition:opacity .4s;max-width:92vw;text-align:center;pointer-events:none}
+  #bar{position:fixed;left:0;right:0;bottom:max(16px,env(safe-area-inset-bottom));display:flex;justify-content:center;gap:10px;z-index:3}
+  #bar button{background:#000a;color:#fff;font-weight:600;padding:11px 18px;font-size:14px;border:1px solid #ffffff33;backdrop-filter:blur(6px)}
+  .hide{display:none!important}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="out"></canvas>
+  <video id="cam" playsinline muted autoplay></video>
+</div>
+
+<div id="hint" class="hide">✋ Ikkala qo'lingizni kameraga ko'rsating ✋</div>
+<div id="bar" class="hide">
+  <button id="reset" class="hide">↺ Qayta belgilash</button>
+  <button id="shot">📸 Rasmga olish</button>
+  <button id="flip">🔄 Kamera</button>
+</div>
+
+<div id="start">
+  <div class="frameIcon"></div>
+  <h1>Qo'l ramka</h1>
+  <p>Ikkala qo'lingiz bilan joyni belgilang. Mushtingizni tugsangiz yoki 1 soniya qimirlamasangiz, ramka o'sha joyda qotadi — ichida fon yashil bo'lib, harakatingizdan rangli izlar qoladi.</p>
+  <button id="go">Kamerani yoqish</button>
+  <div id="msg"></div>
+</div>
+
+<script type="module">
+const VER = "0.10.14";
+const CDN = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}`;
+const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+const SEG_MODEL  = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite";
+
+const $ = id => document.getElementById(id);
+const video = $("cam"), out = $("out"), ctx = out.getContext("2d");
+const msg = $("msg"), hint = $("hint");
+
+// ---- sozlamalar ----
+const ECHO_COUNT = 16;      // nechta iz
+const ECHO_GAP_MS = 85;     // izlar orasidagi vaqt
+const HUE_SPEED = 0.16;     // rang aylanish tezligi (gradus / ms)
+const STILL_MS = 1200;      // shuncha qimirlamay tursa — ramka qotadi
+const MIN_SIZE = 70;        // ramkaning eng kichik o'lchami (px)
+
+let hands, seg, W = 0, H = 0, facing = "user", stream = null;
+const mk = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+let maskC, maskX, cutC, cutX, fxC, fxX, tintC, tintX, EW, EH;
+let echoes = [], echoHead = 0, echoUsed = 0, lastEcho = 0;
+let voteNormal = 0, voteInvert = 0, invertMask = false, lastHandPts = [];
+
+// holat: "idle" (ramka yo'q) → "adjust" (qo'l bilan belgilash) → "locked" (qotgan, effekt ishlaydi)
+let state = "idle", rect = null, rectSeen = 0;
+let freezeC, freezeX;                 // qotgan paytdagi kadr (ramka tashqarisi)
+let snaps = [], snapHead = 0, lastSnap = 0;   // oxirgi kadrlar tarixi
+let rectHist = [];                    // oxirgi ramkalar tarixi
+let stillAnchor = null, stillSince = 0, stillP = 0;
+let armed = false, lockedAt = 0, bothFistSince = 0, frameNo = 0;
+
+async function loadModels() {
+  msg.textContent = "Model yuklanmoqda… (birinchi marta 5–15 soniya)";
+  const { FilesetResolver, HandLandmarker, ImageSegmenter } = await import(`${CDN}/vision_bundle.mjs`);
+  const fileset = await FilesetResolver.forVisionTasks(`${CDN}/wasm`);
+  const make = async (delegate) => {
+    const h = await HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: HAND_MODEL, delegate },
+      runningMode: "VIDEO", numHands: 2,
+      minHandDetectionConfidence: 0.5, minTrackingConfidence: 0.5
+    });
+    const s = await ImageSegmenter.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: SEG_MODEL, delegate },
+      runningMode: "VIDEO", outputCategoryMask: false, outputConfidenceMasks: true
+    });
+    return [h, s];
+  };
+  try { [hands, seg] = await make("GPU"); }
+  catch (e) { console.warn("GPU ishlamadi, CPU ga o'tildi", e); [hands, seg] = await make("CPU"); }
+}
+
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: facing, width: { ideal: 960 }, height: { ideal: 540 } }
+  });
+  video.srcObject = stream;
+  await video.play();
+  await new Promise(r => { if (video.videoWidth) r(); else video.onloadedmetadata = r; });
+  W = video.videoWidth; H = video.videoHeight;
+  out.width = W; out.height = H;
+  out.style.transform = facing === "user" ? "scaleX(-1)" : "none";
+  cutC = mk(W, H); cutX = cutC.getContext("2d");
+  fxC = mk(W, H); fxX = fxC.getContext("2d");
+  freezeC = mk(W, H); freezeX = freezeC.getContext("2d");
+  snaps = Array.from({ length: 5 }, () => { const c = mk(W, H); return { c, x: c.getContext("2d"), t: -1 }; });
+  EW = Math.min(480, W); EH = Math.round(EW * H / W);
+  tintC = mk(EW, EH); tintX = tintC.getContext("2d");
+  echoes = Array.from({ length: ECHO_COUNT }, () => { const c = mk(EW, EH); return { c, x: c.getContext("2d") }; });
+  resetAll();
+}
+
+function resetAll() {
+  state = "idle"; rect = null; echoHead = 0; echoUsed = 0;
+  rectHist = []; stillAnchor = null; stillP = 0; armed = false; bothFistSince = 0;
+  setUi();
+}
+function setUi() {
+  const t = state === "idle" ? "✋ Ikkala qo'lingizni ko'rsating ✋"
+          : state === "adjust" ? "Joyni belgilang → mushtingizni tuging yoki 1 soniya qimirlamang"
+          : "";
+  hint.textContent = t;
+  hint.style.opacity = t ? 1 : 0;
+  $("reset").classList.toggle("hide", state !== "locked");
+}
+
+// ---- qo'llar ----
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function isFist(lm) {
+  let curled = 0;
+  for (const [tip, pip] of [[8, 6], [12, 10], [16, 14], [20, 18]])
+    if (dist(lm[tip], lm[0]) < dist(lm[pip], lm[0]) * 1.05) curled++;
+  return curled >= 3;
+}
+// ramka burchagi: bosh barmoq va ko'rsatkich barmoq uchlari o'rtasi
+function corner(lm) { return { x: (lm[4].x + lm[8].x) / 2 * W, y: (lm[4].y + lm[8].y) / 2 * H }; }
+
+function lockNow(r, frameSrc, now) {
+  rect = { ...r };
+  freezeX.drawImage(frameSrc, 0, 0, W, H);
+  state = "locked"; lockedAt = now; echoHead = 0; echoUsed = 0; bothFistSince = 0;
+  setUi();
+}
+
+function updateHands(res, now) {
+  lastHandPts = [];
+  const lms = res && res.landmarks ? res.landmarks : [];
+  for (const lm of lms) for (const i of [0, 9]) lastHandPts.push({ x: lm[i].x, y: lm[i].y });
+  const fists = lms.map(isFist);
+
+  if (state === "locked") {
+    // ikkala musht 0.7 soniya ushlab turilsa — ramka o'chadi
+    if (lms.length >= 2 && fists[0] && fists[1] && now - lockedAt > 1500) {
+      if (!bothFistSince) bothFistSince = now;
+      else if (now - bothFistSince > 700) resetAll();
+    } else bothFistSince = 0;
+    return;
+  }
+
+  if (lms.length >= 2) {
+    const anyFist = fists[0] || fists[1];
+    if (!anyFist) {
+      armed = true;
+      const a = corner(lms[0]), b = corner(lms[1]);
+      const t = { x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) };
+      if (!rect) rect = t; else for (const k in t) rect[k] += (t[k] - rect[k]) * 0.5;
+      rectHist.push({ t: now, r: { ...rect } });
+      while (rectHist.length && now - rectHist[0].t > 800) rectHist.shift();
+
+      // qimirlamay turishni o'lchash
+      const big = rect.x1 - rect.x0 > MIN_SIZE && rect.y1 - rect.y0 > MIN_SIZE;
+      const tol = W * 0.03;
+      if (!stillAnchor || !big || Math.abs(t.x0 - stillAnchor.x0) > tol || Math.abs(t.y0 - stillAnchor.y0) > tol ||
+          Math.abs(t.x1 - stillAnchor.x1) > tol || Math.abs(t.y1 - stillAnchor.y1) > tol) {
+        stillAnchor = t; stillSince = now;
+      }
+      stillP = big ? Math.min(1, (now - stillSince - 250) / (STILL_MS - 250)) : 0;
+      if (stillP < 0) stillP = 0;
+      if (state !== "adjust") { state = "adjust"; setUi(); }
+      rectSeen = now;
+      if (stillP >= 1) { lockNow(rect, video, now); return; }
+    } else if (armed && rect && rect.x1 - rect.x0 > MIN_SIZE && rect.y1 - rect.y0 > MIN_SIZE) {
+      // musht tugildi → musht tugilishidan oldingi joyda qotiramiz
+      let rh = rectHist[0];
+      for (const h of rectHist) if (now - h.t >= 300) rh = h;
+      let sn = null;
+      for (const s of snaps) if (s.t > 0 && now - s.t >= 250 && (!sn || s.t > sn.t)) sn = s;
+      lockNow(rh ? rh.r : rect, sn ? sn.c : video, now);
+      return;
+    }
+  } else if (rect && now - rectSeen > 700) {
+    resetAll();
+  }
+}
+
+// ---- odam maskasi ----
+function onMask(result) {
+  const m = result.confidenceMasks && result.confidenceMasks[0];
+  if (!m) return false;
+  const mw = m.width, mh = m.height, data = m.getAsFloat32Array();
+  if (!maskC || maskC.width !== mw || maskC.height !== mh) { maskC = mk(mw, mh); maskX = maskC.getContext("2d"); }
+
+  // Maska teskari chiqsa (ba'zi qurilmalarda) — qo'l nuqtalari orqali aniqlaymiz
+  for (const p of lastHandPts) {
+    const px = Math.min(mw - 1, Math.max(0, Math.round(p.x * mw)));
+    const py = Math.min(mh - 1, Math.max(0, Math.round(p.y * mh)));
+    if (data[py * mw + px] > 0.5) voteNormal++; else voteInvert++;
+  }
+  if (voteNormal + voteInvert > 40) {
+    invertMask = voteInvert > voteNormal * 1.5;
+    voteNormal *= 0.5; voteInvert *= 0.5;
+  }
+
+  const img = maskX.createImageData(mw, mh), d = img.data;
+  for (let i = 0, j = 0; i < data.length; i++, j += 4) {
+    let v = invertMask ? 1 - data[i] : data[i];
+    v = (v - 0.3) / 0.4; v = v < 0 ? 0 : v > 1 ? 1 : v;
+    d[j] = d[j + 1] = d[j + 2] = 255; d[j + 3] = v * v * (3 - 2 * v) * 255;
+  }
+  maskX.putImageData(img, 0, 0);
+
+  cutX.globalCompositeOperation = "source-over";
+  cutX.clearRect(0, 0, W, H);
+  cutX.drawImage(video, 0, 0, W, H);
+  cutX.globalCompositeOperation = "destination-in";
+  cutX.imageSmoothingEnabled = true;
+  cutX.drawImage(maskC, 0, 0, W, H);
+  cutX.globalCompositeOperation = "source-over";
+  return true;
+}
+
+function pushEcho(now) {
+  const hue = (now * HUE_SPEED) % 360;
+  const col = `hsl(${hue} 95% 55%)`;
+  // rangli siluet
+  tintX.globalCompositeOperation = "source-over";
+  tintX.clearRect(0, 0, EW, EH);
+  tintX.fillStyle = col; tintX.fillRect(0, 0, EW, EH);
+  tintX.globalCompositeOperation = "destination-in";
+  tintX.drawImage(cutC, 0, 0, EW, EH);
+
+  const e = echoes[echoHead];
+  e.x.globalCompositeOperation = "source-over"; e.x.globalAlpha = 1;
+  e.x.clearRect(0, 0, EW, EH);
+  e.x.drawImage(cutC, 0, 0, EW, EH);
+  e.x.globalCompositeOperation = "color";      // yorug'lik qoladi, rang almashadi
+  e.x.drawImage(tintC, 0, 0);
+  e.x.globalCompositeOperation = "source-atop"; // rangni quyuqlashtirish
+  e.x.globalAlpha = 0.45;
+  e.x.drawImage(tintC, 0, 0);
+  e.x.globalAlpha = 1; e.x.globalCompositeOperation = "source-over";
+
+  echoHead = (echoHead + 1) % ECHO_COUNT;
+  echoUsed = Math.min(ECHO_COUNT, echoUsed + 1);
+}
+
+function composeFx() {
+  const g = fxX.createLinearGradient(0, 0, W * 0.3, H);
+  g.addColorStop(0, "#067a32"); g.addColorStop(0.55, "#12b34c"); g.addColorStop(1, "#2ee06c");
+  fxX.globalCompositeOperation = "source-over";
+  fxX.fillStyle = g; fxX.fillRect(0, 0, W, H);
+  // eng eski izdan eng yangisiga
+  for (let i = 0; i < echoUsed; i++) {
+    const idx = (echoHead - echoUsed + i + ECHO_COUNT * 2) % ECHO_COUNT;
+    fxX.drawImage(echoes[idx].c, 0, 0, W, H);
+  }
+  fxX.drawImage(cutC, 0, 0); // hozirgi siz — eng ustida
+}
+
+// ---- asosiy sikl ----
+let lastT = -1;
+function loop() {
+  requestAnimationFrame(loop);
+  if (!W || video.readyState < 2 || video.currentTime === lastT) return;
+  lastT = video.currentTime;
+  const now = performance.now();
+  frameNo++;
+
+  // qotgan holatda qo'llarni har 2-kadrda tekshirish yetarli
+  if (state !== "locked" || frameNo % 2 === 0) {
+    let hr = null;
+    try { hr = hands.detectForVideo(video, now); } catch (e) {}
+    updateHands(hr, now);
+  }
+
+  if (state !== "locked") {
+    ctx.drawImage(video, 0, 0, W, H);
+    if (now - lastSnap > 120) {               // kadrlar tarixi
+      const s = snaps[snapHead]; s.x.drawImage(video, 0, 0, W, H); s.t = now;
+      snapHead = (snapHead + 1) % snaps.length; lastSnap = now;
+    }
+    if (rect) {
+      const x = rect.x0, y = rect.y0, w = rect.x1 - rect.x0, h = rect.y1 - rect.y0;
+      ctx.lineWidth = Math.max(2, W / 400);
+      ctx.strokeStyle = "#6dff3a";
+      ctx.strokeRect(x, y, w, h);
+      if (stillP > 0) {                        // qotishgacha qolgan vaqt
+        ctx.fillStyle = "#6dff3a";
+        const bw = w * stillP;
+        ctx.fillRect(x + (w - bw) / 2, y - 8, bw, 5);
+      }
+    }
+    return;
+  }
+
+  // ---- qotgan: tashqarisi muzlagan kadr, ichida jonli effekt ----
+  let ok = false;
+  try { seg.segmentForVideo(video, now, r => { ok = onMask(r); }); } catch (e) {}
+  if (ok) {
+    if (now - lastEcho >= ECHO_GAP_MS) { pushEcho(now); lastEcho = now; }
+    composeFx();
+  }
+  const x = rect.x0, y = rect.y0, w = rect.x1 - rect.x0, h = rect.y1 - rect.y0;
+  ctx.drawImage(freezeC, 0, 0);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  ctx.drawImage(fxC, 0, 0);
+  ctx.restore();
+  ctx.lineWidth = Math.max(2, W / 400);
+  ctx.strokeStyle = "#6dff3a";
+  ctx.strokeRect(x, y, w, h);
+}
+
+// ---- tugmalar ----
+$("go").onclick = async () => {
+  $("go").disabled = true;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      throw new Error("Bu brauzer kamerani qo'llamaydi yoki sahifa https orqali ochilmagan.");
+    msg.textContent = "Kameraga ruxsat bering…";
+    await openCamera();
+    await loadModels();
+    $("start").classList.add("hide");
+    hint.classList.remove("hide"); $("bar").classList.remove("hide");
+    setUi(); loop();
+  } catch (e) {
+    console.error(e);
+    msg.textContent = e.name === "NotAllowedError" ? "Kameraga ruxsat berilmadi. Brauzer sozlamalaridan ruxsat bering."
+      : e.name === "NotFoundError" ? "Kamera topilmadi."
+      : "Xato: " + (e.message || e);
+    $("go").disabled = false;
+  }
+};
+
+$("reset").onclick = () => resetAll();
+
+$("flip").onclick = async () => {
+  facing = facing === "user" ? "environment" : "user";
+  try { await openCamera(); } catch (e) { facing = facing === "user" ? "environment" : "user"; try { await openCamera(); } catch (_) {} }
+};
+
+$("shot").onclick = () => {
+  const c = mk(W, H), x = c.getContext("2d");
+  if (facing === "user") { x.translate(W, 0); x.scale(-1, 1); }
+  x.drawImage(out, 0, 0);
+  c.toBlob(b => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(b); a.download = "qol-ramka.png";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }, "image/png");
+};
+</script>
+</body>
+</html>
