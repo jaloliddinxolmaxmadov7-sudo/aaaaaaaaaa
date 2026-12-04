@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Figure</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
+  #video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);filter:brightness(.85)}
+  #hands,#three{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+  #status{position:fixed;left:10px;bottom:8px;font-size:12px;opacity:.6;letter-spacing:.02em}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#05070a;z-index:5;text-align:center;padding:20px}
+  #start h1{margin:0;font-weight:300;font-size:42px}
+  #start p{margin:0;opacity:.7;max-width:420px;line-height:1.5}
+  #btn{font-size:18px;padding:14px 30px;border-radius:40px;border:1px solid #ff5ce1;background:transparent;color:#fff;cursor:pointer;box-shadow:0 0 25px #ff5ce166}
+  #btn:disabled{opacity:.5}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<video id="video" playsinline muted autoplay></video>
+<canvas id="hands"></canvas>
+<canvas id="three"></canvas>
+<div id="status">yuklanmoqda…</div>
+<div id="start">
+  <h1>Hand Figure</h1>
+  <p>Yuqorida chiqqan oynada kameraga <b>“Ruxsat berish”</b>ni bosing.</p>
+  <button id="btn" style="display:none">Qayta urinish</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+
+const video = document.getElementById('video');
+const hc = document.getElementById('hands'), hx = hc.getContext('2d');
+const statusEl = document.getElementById('status');
+const btn = document.getElementById('btn');
+
+/* ---------- Three.js ---------- */
+const renderer = new THREE.WebGLRenderer({canvas:document.getElementById('three'), alpha:true, antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene = new THREE.Scene();
+let W=innerWidth, H=innerHeight;
+const cam = new THREE.OrthographicCamera(-W/2,W/2,H/2,-H/2,-5000,5000);
+const res = new THREE.Vector2();
+
+function resize(){
+  W=innerWidth; H=innerHeight;
+  renderer.setSize(W,H,false);
+  cam.left=-W/2; cam.right=W/2; cam.top=H/2; cam.bottom=-H/2; cam.updateProjectionMatrix();
+  hc.width=W*devicePixelRatio; hc.height=H*devicePixelRatio;
+  renderer.getDrawingBufferSize(res);
+  allMats.forEach(m=>m.resolution.set(W,H));
+}
+
+/* 1..5 barmoq -> figura va rang */
+const SHAPES = {
+  1:{color:0x6ff3ff, geo:()=>new THREE.BoxGeometry(0.22,1.0,0.22)},                 // ingichka tayoq
+  2:{color:0x4dff9a, geo:()=>new THREE.CylinderGeometry(0.28,0.28,1.0,3)},          // uchburchak prizma
+  3:{color:0xffd23a, geo:()=>new THREE.ConeGeometry(0.75,0.95,4,1)},                // piramida
+  4:{color:0xff9a2e, geo:()=>new THREE.BoxGeometry(1,1,1)},                          // kub
+  5:{color:0xff4fe0, geo:()=>new THREE.DodecahedronGeometry(0.72)},                 // dodekaedr
+};
+const geoCache = {};
+function edgesFor(n){
+  if(!geoCache[n]){
+    const g = new LineSegmentsGeometry();
+    g.fromEdgesGeometry(new THREE.EdgesGeometry(SHAPES[n].geo()));
+    geoCache[n]=g;
+  }
+  return geoCache[n];
+}
+
+const allMats=[];
+function mat(width,opacity){
+  const m = new LineMaterial({color:0xffffff, linewidth:width, transparent:true, opacity,
+    blending:THREE.AdditiveBlending, depthWrite:false, depthTest:false});
+  m.resolution.set(W,H); allMats.push(m); return m;
+}
+
+// asosiy figura: 4 qatlamli neon (keng xira -> ingichka yorqin)
+const LAYERS=[[22,.06],[12,.12],[6,.35],[2.2,1]];
+const main = new THREE.Group(); scene.add(main);
+const mainLines = LAYERS.map(([w,o])=>{const l=new LineSegments2(edgesFor(4),mat(w,o)); main.add(l); return l;});
+const coreMat = mat(1.2,.9); const core = new LineSegments2(edgesFor(4),coreMat); main.add(core);
+
+// iz (echo) nusxalari
+const GHOSTS=7;
+const ghosts=[];
+for(let i=0;i<GHOSTS;i++){
+  const g=new THREE.Group();
+  const a=new LineSegments2(edgesFor(4),mat(7,0)); const b=new LineSegments2(edgesFor(4),mat(2,0));
+  g.add(a,b); scene.add(g); ghosts.push({g,a,b});
+}
+const history=[];
+
+let curShape=4;
+function setShape(n){
+  curShape=n;
+  const g=edgesFor(n);
+  mainLines.forEach(l=>l.geometry=g); core.geometry=g;
+  ghosts.forEach(o=>{o.a.geometry=g;o.b.geometry=g;});
+  history.length=0; pop=0;
+}
+
+const col=new THREE.Color(SHAPES[4].color), tgtCol=new THREE.Color();
+const white=new THREE.Color(0xffffff);
+
+/* ---------- holat ---------- */
+const st={x:W*0.25,y:0,size:0,targetSize:0,visible:0,rotSpeed:new THREE.Vector3(.6,.9,.2)};
+let pop=1;
+const rot=new THREE.Euler(0.4,0.6,0);
+let tilt=0;
+
+/* ---------- MediaPipe ---------- */
+let landmarker=null;
+async function initModel(){
+  const fs = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const opts = d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},
+    runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.5});
+  try{ landmarker = await HandLandmarker.createFromOptions(fs,opts('GPU')); }
+  catch(e){ landmarker = await HandLandmarker.createFromOptions(fs,opts('CPU')); }
+}
+
+// video koordinatasini ekranga (object-fit:cover + oynadek aks)
+function toScreen(p){
+  const vw=video.videoWidth||1280, vh=video.videoHeight||720;
+  const s=Math.max(W/vw,H/vh), dw=vw*s, dh=vh*s;
+  return {x:(1-p.x)*dw-(dw-W)/2, y:p.y*dh-(dh-H)/2};
+}
+const d2=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,(a.z||0)-(b.z||0));
+
+function countFingers(lm){
+  let n=0;
+  const wrist=lm[0];
+  [[8,6],[12,10],[16,14],[20,18]].forEach(([t,p])=>{ if(d2(lm[t],wrist)>d2(lm[p],wrist)*1.12) n++; });
+  // bosh barmoq: uchi kichik barmoq asosidan uzoq va ochiq bo'lsa
+  const palm=d2(lm[0],lm[9]);
+  if(d2(lm[4],lm[17])>palm*0.95 && d2(lm[4],lm[5])>palm*0.45) n++;
+  return n;
+}
+
+const BONES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+function drawHands(hands){
+  const dpr=devicePixelRatio;
+  hx.setTransform(dpr,0,0,dpr,0,0);
+  hx.clearRect(0,0,W,H);
+  hx.lineWidth=1.2; hx.strokeStyle='rgba(255,255,255,.45)'; hx.fillStyle='rgba(255,255,255,.7)';
+  for(const pts of hands){
+    hx.beginPath();
+    for(const [a,b] of BONES){hx.moveTo(pts[a].x,pts[a].y);hx.lineTo(pts[b].x,pts[b].y);}
+    hx.stroke();
+    for(const p of pts){hx.beginPath();hx.arc(p.x,p.y,1.8,0,7);hx.fill();}
+  }
+}
+
+/* barmoq sonini barqarorlashtirish */
+let candidate=0, candFrames=0, stableCount=0;
+function stabilize(n){
+  if(n===candidate) candFrames++; else {candidate=n; candFrames=0;}
+  if(candFrames>=4) stableCount=candidate;
+  return stableCount;
+}
+
+let lastVideoTime=-1, fps=0, fpsT=performance.now(), frames=0, handsInfo='';
+function detect(now){
+  if(!landmarker || video.readyState<2 || video.currentTime===lastVideoTime) return;
+  lastVideoTime=video.currentTime;
+  const r = landmarker.detectForVideo(video, now);
+  const hands = (r.landmarks||[]).map(lm=>({lm, pts:lm.map(toScreen), n:countFingers(lm)}));
+  drawHands(hands.map(h=>h.pts));
+
+  if(!hands.length){ st.visible=0; stabilize(0); handsInfo='qo\'l yo\'q'; return; }
+
+  // boshqaruvchi qo'l: ko'proq barmoq ochilgani
+  hands.sort((a,b)=>b.n-a.n);
+  const h=hands[0];
+  const n=stabilize(h.n);
+  handsInfo=`qo'llar: ${hands.length} · barmoq: ${n}`;
+  if(n<1){ st.visible=0; return; }
+  if(n!==curShape) setShape(n);
+  st.visible=1;
+
+  const pts=h.pts;
+  const palm=Math.hypot(pts[0].x-pts[9].x,pts[0].y-pts[9].y);
+  // figura qo'l ustida suzadi
+  const tip = pts[12];
+  st.tx = (pts[0].x+pts[9].x)/2;
+  st.ty = Math.min(tip.y,pts[8].y,pts[16].y) - palm*1.1;
+
+  let size = palm*1.5;
+  if(hands.length>1){
+    const o=hands[1].pts;
+    const dist=Math.hypot(pts[9].x-o[9].x,pts[9].y-o[9].y);
+    size = Math.max(size, dist*0.75);
+  }
+  st.targetSize = Math.min(size, Math.min(W,H)*0.85);
+  st.ty = Math.max(st.ty, st.targetSize*0.45);
+  // qo'l burilishi figurani ham buradi
+  tilt = Math.atan2(pts[9].x-pts[0].x, pts[0].y-pts[9].y);
+}
+
+/* ---------- animatsiya ---------- */
+let prevT=performance.now(), tick=0;
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt=Math.min((now-prevT)/1000,.05); prevT=now;
+  detect(now);
+
+  frames++; if(now-fpsT>1000){fps=frames;frames=0;fpsT=now;}
+  statusEl.textContent = landmarker ? `hand tracking · ${fps} fps · ${handsInfo}` : 'model yuklanmoqda…';
+
+  const k=1-Math.pow(0.0008,dt);
+  if(st.tx!==undefined){ st.x+=(st.tx-st.x)*k; st.y+=(st.ty-st.y)*k; }
+  const target = st.visible ? st.targetSize : 0;
+  st.size += (target-st.size)*(1-Math.pow(0.002,dt));
+  pop = Math.min(1,pop+dt*3.2);
+  const popE = 1 - Math.pow(1-pop,3) + Math.sin(pop*Math.PI)*0.15;
+
+  rot.x += dt*0.55; rot.y += dt*0.85;
+  main.rotation.set(rot.x, rot.y, rot.z - tilt*0.6);
+  const s = st.size*popE;
+  main.scale.setScalar(Math.max(s,0.001));
+  main.position.set(st.x-W/2, H/2-st.y, 0);
+  main.visible = s>2;
+
+  tgtCol.set(SHAPES[curShape].color);
+  col.lerp(tgtCol,1-Math.pow(0.001,dt));
+  mainLines.forEach(l=>l.material.color.copy(col));
+  core.material.color.copy(col).lerp(white,.55);
+
+  // iz: har 3 kadrda holat saqlanadi
+  if(++tick%3===0){
+    history.unshift({p:main.position.clone(), q:main.quaternion.clone(), s:main.scale.x});
+    if(history.length>GHOSTS) history.pop();
+  }
+  ghosts.forEach((o,i)=>{
+    const h=history[i];
+    if(!h || !main.visible){o.g.visible=false;return;}
+    o.g.visible=true;
+    o.g.position.copy(h.p); o.g.quaternion.copy(h.q);
+    o.g.scale.setScalar(h.s*(1-(i+1)*0.035));
+    const f=1-(i+1)/(GHOSTS+1);
+    o.a.material.opacity=0.10*f; o.b.material.opacity=0.45*f;
+    o.a.material.color.copy(col); o.b.material.color.copy(col);
+  });
+
+  renderer.render(scene,cam);
+}
+
+/* ---------- start ---------- */
+addEventListener('resize',resize);
+resize();
+statusEl.textContent='tayyor';
+
+async function start(){
+  btn.style.display='none';
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'},audio:false});
+    video.srcObject=stream;
+    await video.play();
+    document.querySelector('#start p').textContent='Model yuklanmoqda…';
+    await initModel();
+    document.getElementById('start').remove();
+    requestAnimationFrame(loop);
+  }catch(e){
+    console.error(e);
+    btn.style.display='';
+    document.querySelector('#start p').textContent='Xato: '+(e.message||e)+'. Manzil satridagi kamera belgisini bosib ruxsat bering, keyin “Qayta urinish”ni bosing.';
+  }
+}
+btn.onclick=start;
+start();
+</script>
+</body>
+</html>
