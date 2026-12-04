@@ -7,7 +7,7 @@
 <style>
   html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
   #video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);filter:brightness(.8)}
-  #fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+  #three,#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
   #status{position:fixed;left:10px;bottom:8px;font-size:12px;opacity:.65}
   #hint{position:fixed;left:50%;top:14px;transform:translateX(-50%);font-size:14px;background:#000a;border:1px solid #fff3;padding:8px 16px;border-radius:20px;text-align:center;max-width:92vw}
   #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#0b0710;z-index:5;text-align:center;padding:20px}
@@ -15,9 +15,11 @@
   #start p{margin:0;opacity:.75;max-width:420px;line-height:1.5}
   #btn{font-size:18px;padding:14px 30px;border-radius:40px;border:1px solid #ff8a3d;background:transparent;color:#fff;cursor:pointer}
 </style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
 </head>
 <body>
 <video id="video" playsinline muted autoplay></video>
+<canvas id="three"></canvas>
 <canvas id="fx"></canvas>
 <div id="hint">✋→✊ Qo'lni necha marta ochib-yopsangiz (1–10), shu raqamdagi ninja chiqadi</div>
 <div id="status">yuklanmoqda…</div>
@@ -28,6 +30,7 @@
 </div>
 
 <script type="module">
+import * as THREE from 'three';
 import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
 
 /* ---------- 10 ta o'ylab topilgan qahramon ---------- */
@@ -44,69 +47,103 @@ const CHARS=[
  {name:'Ryuu',  power:'Ajdar',     hair:'wild',     hc:'#7a3cff', eye:'#ff3c6a', outfit:'#20123a', acc:'horns', ac:'#e8e0ff', fx:'#b07bff'},
 ];
 
-function hairBack(c){
-  const h=c.hc;
-  if(c.hair==='long') return `<path d="M42 95 Q36 200 60 222 L140 222 Q164 200 158 95 Z" fill="${h}"/>`;
-  if(c.hair==='ponytail') return `<path d="M140 60 Q190 70 178 150 Q170 190 150 205 Q165 150 150 100 Z" fill="${h}"/>`;
-  if(c.hair==='twintails') return `<path d="M50 80 Q8 110 22 190 Q30 215 44 222 Q34 160 58 110Z M150 80 Q192 110 178 190 Q170 215 156 222 Q166 160 142 110Z" fill="${h}"/>`;
-  if(c.hair==='bob') return `<path d="M44 92 Q40 150 58 156 L142 156 Q160 150 156 92 Z" fill="${h}"/>`;
-  return '';
+/* ---------- 3D model yasovchi (oddiy shakllardan, toon uslub) ---------- */
+const grad=(()=>{const d=new Uint8Array([90,170,255]);const t=new THREE.DataTexture(d,3,1,THREE.RedFormat);t.needsUpdate=true;t.minFilter=t.magFilter=THREE.NearestFilter;return t;})();
+const M=(c)=>new THREE.MeshToonMaterial({color:c,gradientMap:grad});
+const OUT=new THREE.MeshBasicMaterial({color:0x1a1020,side:THREE.BackSide});
+const SKIN=0xffdcc4;
+function mesh(geo,col,x=0,y=0,z=0){const m=new THREE.Mesh(geo,M(col));m.position.set(x,y,z);return m;}
+function cone(r,h,col){return mesh(new THREE.ConeGeometry(r,h,8),col);}
+// shar sirtidagi nuqtaga konus qo'yish (soch tikanlari)
+function spikeAt(parent,col,r,len,theta,phi,R=0.8,cy=2.05){
+  const dir=new THREE.Vector3(Math.sin(theta)*Math.sin(phi),Math.cos(theta),Math.sin(theta)*Math.cos(phi));
+  const c=cone(r,len,col);c.position.copy(dir.clone().multiplyScalar(R+len*0.35)).add(new THREE.Vector3(0,cy,0));
+  c.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),dir);parent.add(c);
 }
-function hairFront(c){
-  const h=c.hc, s='stroke="#0003" stroke-width="1.5"';
-  const cap=`M44 98 Q42 40 100 36 Q158 40 156 98 Q150 70 130 66 Q100 60 70 66 Q50 70 44 98Z`;
+function eye(g,x,c){
+  const e=new THREE.Group();e.position.set(x,2.0,0.66);e.rotation.y=x*0.55;
+  const w=mesh(new THREE.SphereGeometry(0.15,16,12),0xffffff);w.scale.set(1,1.3,0.45);
+  const i=mesh(new THREE.SphereGeometry(0.11,16,12),c.eye,0,-0.02,0.04);i.scale.set(1,1.3,0.45);
+  const p=mesh(new THREE.SphereGeometry(0.06,12,10),0x1a1020,0,-0.02,0.07);p.scale.set(1,1.3,0.4);
+  const h=new THREE.Mesh(new THREE.SphereGeometry(0.035,8,6),new THREE.MeshBasicMaterial({color:0xffffff}));h.position.set(-0.04,0.06,0.1);
+  const br=mesh(new THREE.CapsuleGeometry(0.025,0.2,4,8),0x1a1020,0,0.26,0.02);br.rotation.z=Math.PI/2+(x>0?0.2:-0.2);
+  e.add(w,i,p,h,br);g.add(e);
+}
+function buildChar(c){
+  const g=new THREE.Group();
+  // oyoqlar
+  [-0.22,0.22].forEach(x=>{const l=mesh(new THREE.CapsuleGeometry(0.15,0.35,4,10),0x2a2233,x,0.3,0);g.add(l);
+    const f=mesh(new THREE.SphereGeometry(0.17,12,10),0x1d1826,x,0.06,0.06);f.scale.set(1,0.6,1.4);g.add(f);});
+  // tana
+  const body=mesh(new THREE.CapsuleGeometry(0.44,0.45,6,16),c.outfit,0,0.95,0);body.scale.set(1,1,0.85);g.add(body);
+  const belt=mesh(new THREE.TorusGeometry(0.42,0.06,8,24),c.ac,0,0.82,0);belt.rotation.x=Math.PI/2;belt.scale.set(1,0.85,1);g.add(belt);
+  // qo'llar
+  const arms=[];
+  [-1,1].forEach(sd=>{const a=new THREE.Group();a.position.set(sd*0.5,1.3,0);
+    const u=mesh(new THREE.CapsuleGeometry(0.12,0.45,4,10),c.outfit,0,-0.3,0);a.add(u);
+    const h=mesh(new THREE.SphereGeometry(0.13,12,10),SKIN,0,-0.62,0);a.add(h);
+    a.rotation.z=sd*0.35;g.add(a);arms.push(a);});
+  // bosh
+  g.add(mesh(new THREE.CylinderGeometry(0.13,0.15,0.25,12),SKIN,0,1.45,0));
+  const head=mesh(new THREE.SphereGeometry(0.78,32,24),SKIN,0,2.0,0);head.scale.set(1,0.95,0.95);g.add(head);
+  [-1,1].forEach(sd=>{const e=mesh(new THREE.SphereGeometry(0.12,10,8),SKIN,sd*0.77,1.98,0);e.scale.set(0.6,1,0.8);g.add(e);});
+  eye(g,-0.27,c);eye(g,0.27,c);
+  const ck=(x)=>{const m=new THREE.Mesh(new THREE.SphereGeometry(0.08,10,8),new THREE.MeshBasicMaterial({color:0xff9aa8,transparent:true,opacity:.6}));m.position.set(x,1.78,0.66);m.scale.set(1.3,0.6,0.3);g.add(m);};
+  ck(-0.4);ck(0.4);
+  const mouth=mesh(new THREE.TorusGeometry(0.07,0.018,6,12,Math.PI),0x8a3a3a,0,1.7,0.73);mouth.rotation.z=Math.PI;g.add(mouth);
+  // soch qopqog'i (old tomoni ochiq)
+  const hc=c.hc;
+  const capFront=c.hair==='bob'||c.hair==='long';
+  const cap=mesh(new THREE.SphereGeometry(0.84,32,20,0,Math.PI*2,0,Math.PI*0.42),hc,0,2.02,0);g.add(cap);
+  const back=mesh(new THREE.SphereGeometry(0.84,32,20,Math.PI/2+0.75,Math.PI*2-1.5,0,Math.PI*(capFront?0.78:0.62)),hc,0,2.02,0);g.add(back);
+  // peshana sochlari
+  for(let i=-2;i<=2;i++){const b=mesh(new THREE.SphereGeometry(0.2,12,10),hc,i*0.2,2.4-Math.abs(i)*0.05,0.62-Math.abs(i)*0.07);b.scale.set(1,1.4,0.6);b.rotation.z=i*0.25;g.add(b);}
   switch(c.hair){
-    case 'spiky': return `<path d="M40 100 L30 62 L52 70 L46 30 L72 52 L84 14 L100 46 L118 12 L128 50 L156 28 L150 68 L172 60 L160 100 Q150 72 128 70 L118 88 L108 68 L96 90 L86 68 L74 88 L68 70 Q50 74 40 100Z" fill="${h}" ${s}/>`;
-    case 'wild': return `<path d="M36 104 L18 78 L44 76 L26 44 L60 54 L58 18 L86 42 L100 8 L114 42 L142 18 L140 54 L174 44 L156 76 L182 78 L164 104 Q152 74 132 72 L124 96 L112 74 L100 98 L88 74 L76 96 L68 72 Q48 74 36 104Z" fill="${h}" ${s}/>`;
-    case 'short': return `<path d="M42 96 Q40 38 100 34 Q160 38 158 96 Q150 64 120 66 L110 80 L100 64 L88 80 L80 66 Q52 64 42 96Z" fill="${h}" ${s}/>`;
-    case 'bob': return `<path d="M42 110 Q36 36 100 34 Q164 36 158 110 Q150 72 120 70 Q110 84 100 70 Q74 86 62 70 Q48 80 42 110Z" fill="${h}" ${s}/>`;
-    default: return `<path d="${cap}" fill="${h}" ${s}/><path d="M60 68 Q70 96 66 104 Q80 84 84 66 Q96 92 100 100 Q104 84 104 64 Q120 90 134 100 Q128 80 124 64Z" fill="${h}"/>`;
+    case 'spiky': for(let k=0;k<11;k++)spikeAt(g,hc,0.2,0.6,0.35+(k%3)*0.32,k/11*Math.PI*2+0.3);spikeAt(g,hc,0.22,0.8,0.05,0);break;
+    case 'wild': for(let k=0;k<16;k++)spikeAt(g,hc,0.22,0.7,0.3+(k%4)*0.3,k/16*Math.PI*2);spikeAt(g,hc,0.24,0.7,0.05,0);break;
+    case 'long':{const l=mesh(new THREE.CapsuleGeometry(0.62,1.1,6,16),hc,0,1.35,-0.32);l.scale.set(1.05,1,0.45);g.add(l);break;}
+    case 'bob':{const l=mesh(new THREE.CapsuleGeometry(0.7,0.2,6,16),hc,0,1.75,-0.2);l.scale.set(1.1,1,0.6);g.add(l);break;}
+    case 'ponytail':{const t=mesh(new THREE.CapsuleGeometry(0.22,1.0,6,12),hc,0.35,1.7,-0.85);t.rotation.set(0.5,0,-0.35);g.add(t);
+      g.add(mesh(new THREE.TorusGeometry(0.16,0.05,8,16),c.ac,0,2.25,-0.82));break;}
+    case 'twintails':[-1,1].forEach(sd=>{const t=mesh(new THREE.CapsuleGeometry(0.22,1.0,6,12),hc,sd*0.95,1.6,-0.1);t.rotation.z=sd*-0.25;g.add(t);
+      g.add(mesh(new THREE.SphereGeometry(0.12,10,8),c.ac,sd*0.82,2.25,0));});break;
   }
+  // aksessuarlar
+  const ac=c.ac;
+  if(c.acc==='scarf'){const s=mesh(new THREE.TorusGeometry(0.3,0.11,10,20),ac,0,1.42,0);s.rotation.x=Math.PI/2;g.add(s);
+    const t=mesh(new THREE.BoxGeometry(0.22,0.6,0.08),ac,0.3,1.05,-0.32);t.rotation.set(0.4,0.2,-0.3);g.add(t);}
+  if(c.acc==='mask'){const m=mesh(new THREE.SphereGeometry(0.8,24,16,0,Math.PI*2,Math.PI*0.52,Math.PI*0.3),ac,0,2.0,0.02);m.scale.set(1.02,0.97,0.98);g.add(m);mouth.visible=false;}
+  if(c.acc==='horns')[-1,1].forEach(sd=>{const h=cone(0.12,0.6,ac);h.position.set(sd*0.45,2.75,0.05);h.rotation.z=-sd*0.5;g.add(h);});
+  if(c.acc==='flower'){const f=new THREE.Group();f.position.set(0.55,2.55,0.35);
+    for(let k=0;k<5;k++){const p=mesh(new THREE.SphereGeometry(0.1,10,8),ac);const a=k/5*Math.PI*2;p.position.set(Math.cos(a)*0.12,Math.sin(a)*0.12,0);p.scale.set(1,1,0.5);f.add(p);}
+    f.add(mesh(new THREE.SphereGeometry(0.07,10,8),0xffe36b,0,0,0.04));g.add(f);}
+  if(c.acc==='star'||c.acc==='bolt'){
+    const sh=new THREE.Shape();
+    if(c.acc==='star'){for(let k=0;k<10;k++){const r=k%2?0.09:0.2,a=k/10*Math.PI*2+Math.PI/2;k?sh.lineTo(Math.cos(a)*r,Math.sin(a)*r):sh.moveTo(Math.cos(a)*r,Math.sin(a)*r);}}
+    else{[[0.05,0.25],[-0.12,-0.02],[0,-0.02],[-0.08,-0.28],[0.14,0.06],[0.02,0.06],[0.12,0.25]].forEach(([x,y],k)=>k?sh.lineTo(x,y):sh.moveTo(x,y));}
+    const m=mesh(new THREE.ExtrudeGeometry(sh,{depth:0.06,bevelEnabled:false}),ac,0.6,2.6,0.3);m.rotation.y=0.4;g.add(m);}
+  // kontur (anime chizig'i)
+  const list=[];g.traverse(o=>{if(o.isMesh&&o.material.isMeshToonMaterial)list.push(o);});
+  list.forEach(o=>{const ol=new THREE.Mesh(o.geometry,OUT);ol.scale.setScalar(1.045);o.add(ol);});
+  g.userData.arms=arms;
+  return g;
 }
-function acc(c){
-  const a=c.ac;
-  switch(c.acc){
-    case 'scarf': return `<path d="M64 150 Q100 166 136 150 L140 166 Q100 182 60 166Z" fill="${a}"/><path d="M128 162 L150 205 L136 208 L120 168Z" fill="${a}"/>`;
-    case 'bolt': return `<path d="M150 40 L136 66 L148 66 L138 90 L164 58 L152 58 L162 40Z" fill="${a}" stroke="#0005" stroke-width="1.5"/>`;
-    case 'mask': return `<path d="M52 108 Q100 102 148 108 Q146 140 100 146 Q54 140 52 108Z" fill="${a}"/>`;
-    case 'star': return `<path d="M150 50 l6 12 13 2 -9 9 2 13 -12 -6 -12 6 2 -13 -9 -9 13 -2z" fill="${a}" stroke="#fff" stroke-width="1.5"/>`;
-    case 'flower': return `<g transform="translate(146 58)">${[0,72,144,216,288].map(r=>`<ellipse rx="7" ry="11" cy="-9" fill="${a}" transform="rotate(${r})"/>`).join('')}<circle r="5" fill="#ffe36b"/></g>`;
-    case 'horns': return `<path d="M58 50 Q40 20 52 6 Q58 30 74 44Z M142 50 Q160 20 148 6 Q142 30 126 44Z" fill="${a}" stroke="#0004" stroke-width="1.5"/>`;
-  }
-  return '';
-}
-function eye(x,c){
-  return `<ellipse cx="${x}" cy="102" rx="13" ry="16" fill="#fff"/>
-  <ellipse cx="${x}" cy="105" rx="10" ry="13" fill="${c.eye}"/>
-  <ellipse cx="${x}" cy="107" rx="5" ry="7" fill="#1a1020"/>
-  <circle cx="${x-4}" cy="99" r="3.5" fill="#fff"/><circle cx="${x+4}" cy="112" r="1.8" fill="#fff"/>
-  <path d="M${x-14} 90 Q${x} 82 ${x+14} 90" stroke="#1a1020" stroke-width="3" fill="none" stroke-linecap="round"/>`;
-}
-function charSVG(c){
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 260">
-  ${hairBack(c)}
-  <path d="M62 160 Q100 148 138 160 L150 240 Q100 252 50 240Z" fill="${c.outfit}" stroke="#0004" stroke-width="2"/>
-  <path d="M100 156 L100 244" stroke="#0002" stroke-width="2"/>
-  <rect x="54" y="206" width="92" height="9" rx="3" fill="${c.ac}"/>
-  <path d="M62 164 Q40 190 46 222 L58 220 Q56 196 70 178Z M138 164 Q160 190 154 222 L142 220 Q144 196 130 178Z" fill="${c.outfit}" stroke="#0004" stroke-width="2"/>
-  <circle cx="52" cy="226" r="8" fill="#ffe0c8"/><circle cx="148" cy="226" r="8" fill="#ffe0c8"/>
-  <rect x="90" y="140" width="20" height="20" fill="#f4cfb4"/>
-  <ellipse cx="100" cy="98" rx="56" ry="52" fill="#ffe0c8"/>
-  <ellipse cx="44" cy="104" rx="7" ry="10" fill="#f4cfb4"/><ellipse cx="156" cy="104" rx="7" ry="10" fill="#f4cfb4"/>
-  ${eye(78,c)}${eye(122,c)}
-  <ellipse cx="66" cy="124" rx="8" ry="4" fill="#ff9aa8" opacity=".5"/><ellipse cx="134" cy="124" rx="8" ry="4" fill="#ff9aa8" opacity=".5"/>
-  <path d="M93 130 Q100 136 107 130" stroke="#8a3a3a" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-  ${hairFront(c)}${acc(c)}
-  </svg>`;
-}
-CHARS.forEach(c=>{const img=new Image();img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(charSVG(c));c.img=img;});
+
+const R3=new THREE.WebGLRenderer({canvas:document.getElementById('three'),alpha:true,antialias:true});
+R3.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene();
+const cam3=new THREE.OrthographicCamera(-1,1,1,-1,-5000,5000);
+scene.add(new THREE.AmbientLight(0xffffff,1.1));
+const sun=new THREE.DirectionalLight(0xffffff,1.8);sun.position.set(-0.5,1,1.2);scene.add(sun);
+const rim=new THREE.DirectionalLight(0xffffff,0.8);rim.position.set(0.8,0.3,-1);scene.add(rim);
 
 /* ---------- kamera va model ---------- */
 const video=document.getElementById('video');
 const cv=document.getElementById('fx'),cx=cv.getContext('2d');
 const statusEl=document.getElementById('status'),btn=document.getElementById('btn');
 let W=innerWidth,H=innerHeight;
-function resize(){W=innerWidth;H=innerHeight;cv.width=W*devicePixelRatio;cv.height=H*devicePixelRatio;}
+function resize(){W=innerWidth;H=innerHeight;cv.width=W*devicePixelRatio;cv.height=H*devicePixelRatio;
+  R3.setSize(W,H,false);cam3.left=-W/2;cam3.right=W/2;cam3.top=H/2;cam3.bottom=-H/2;cam3.updateProjectionMatrix();}
 addEventListener('resize',resize);resize();
 
 let lmk=null;
@@ -173,7 +210,9 @@ function summon(i){
   const x=h?h.pts[9].x:W/2,y=h?h.pts[9].y:H/2;
   if(cur){smoke(cur.x,cur.y,cur.size);} // eskisi tutun bo'lib yo'qoladi
   const c=CHARS[i];
-  cur={c,i,x,y,tx:x,ty:y,t:0,size:Math.min(H*.55,360)};
+  if(cur&&cur.model)scene.remove(cur.model);
+  const model=buildChar(c);scene.add(model);
+  cur={c,i,x,y,tx:x,ty:y,t:0,size:Math.min(H*.55,360),model};
   smoke(x,y-cur.size*.4,cur.size);burst(x,y-cur.size*.4,c.fx,60,7);
 }
 function smoke(x,y,s){
@@ -214,7 +253,13 @@ function loop(now){
     g.addColorStop(0,cur.c.fx+'aa');g.addColorStop(1,cur.c.fx+'00');
     cx.fillStyle=g;cx.beginPath();cx.arc(cur.x,y+s*.5,s*.65,0,7);cx.fill();
     if(Math.random()<.6)burst(cur.x+(Math.random()-.5)*s*.6,y+s*(.3+Math.random()*.6),cur.c.fx,1,1.5);
-    if(cur.c.img.complete)cx.drawImage(cur.c.img,x,y,s*200/260,s);
+    const m=cur.model,u=s/3.1;
+    m.scale.setScalar(Math.max(u,.001));
+    m.position.set(cur.x-W/2,H/2-(y+s),0);
+    const spinIn=Math.max(0,1-cur.t/0.9);
+    m.rotation.y=Math.sin(cur.t*0.9)*0.55+spinIn*Math.PI*2;
+    m.rotation.x=0.08;
+    const [aL,aR]=m.userData.arms;aL.rotation.z=-0.35-Math.max(0,Math.sin(cur.t*3))*0.25;aR.rotation.z=0.35+Math.sin(cur.t*5)*0.5+0.6;
     // ism yorlig'i
     if(pop>.6){
       cx.font='800 22px system-ui,sans-serif';cx.textAlign='center';
@@ -226,6 +271,7 @@ function loop(now){
     }
   }
 
+  R3.render(scene,cam3);
   // zarrachalar
   for(let i=parts.length-1;i>=0;i--){
     const p=parts[i];p.life-=dt*p.dec;if(p.life<=0){parts.splice(i,1);continue;}
