@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ninja chaqiruv</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
+  #video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);filter:brightness(.8)}
+  #fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+  #status{position:fixed;left:10px;bottom:8px;font-size:12px;opacity:.65}
+  #hint{position:fixed;left:50%;top:14px;transform:translateX(-50%);font-size:14px;background:#000a;border:1px solid #fff3;padding:8px 16px;border-radius:20px;text-align:center;max-width:92vw}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#0b0710;z-index:5;text-align:center;padding:20px}
+  #start h1{margin:0;font-weight:700;font-size:40px}
+  #start p{margin:0;opacity:.75;max-width:420px;line-height:1.5}
+  #btn{font-size:18px;padding:14px 30px;border-radius:40px;border:1px solid #ff8a3d;background:transparent;color:#fff;cursor:pointer}
+</style>
+</head>
+<body>
+<video id="video" playsinline muted autoplay></video>
+<canvas id="fx"></canvas>
+<div id="hint">✋→✊ Qo'lni necha marta ochib-yopsangiz (1–10), shu raqamdagi ninja chiqadi</div>
+<div id="status">yuklanmoqda…</div>
+<div id="start">
+  <h1>Ninja chaqiruv</h1>
+  <p>Yuqorida chiqqan oynada kameraga <b>“Ruxsat berish”</b>ni bosing.</p>
+  <button id="btn" style="display:none">Qayta urinish</button>
+</div>
+
+<script type="module">
+import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+
+/* ---------- 10 ta o'ylab topilgan qahramon ---------- */
+const CHARS=[
+ {name:'Kaito', power:'Olov',      hair:'spiky',    hc:'#e8402a', eye:'#ff7a1a', outfit:'#3a2430', acc:'scarf', ac:'#ff7a1a', fx:'#ff6a20'},
+ {name:'Yuki',  power:'Muz',       hair:'long',     hc:'#eef6ff', eye:'#59c8ff', outfit:'#2b4a6e', acc:'none',  ac:'#bfe9ff', fx:'#9fe3ff'},
+ {name:'Raiden',power:'Chaqmoq',   hair:'wild',     hc:'#35d6ff', eye:'#ffe36b', outfit:'#262a3a', acc:'bolt',  ac:'#ffe36b', fx:'#fff06a'},
+ {name:'Mizu',  power:'Suv',       hair:'bob',      hc:'#2f7dff', eye:'#2fd2ff', outfit:'#e9f3ff', acc:'none',  ac:'#2f7dff', fx:'#3fb6ff'},
+ {name:'Sora',  power:'Shamol',    hair:'ponytail', hc:'#3fc47a', eye:'#7cf0b0', outfit:'#f2efe3', acc:'scarf', ac:'#3fc47a', fx:'#b9ffd8'},
+ {name:'Iwa',   power:'Tosh',      hair:'short',    hc:'#7a4a2a', eye:'#c98a4a', outfit:'#5d6b3a', acc:'none',  ac:'#c98a4a', fx:'#d9a066'},
+ {name:'Kage',  power:'Soya',      hair:'long',    hc:'#1c1b2a', eye:'#b06bff', outfit:'#15141f', acc:'mask',  ac:'#2a2840', fx:'#9a5cff'},
+ {name:'Hikari',power:'Nur',       hair:'twintails',hc:'#ffcf4a', eye:'#ffb02e', outfit:'#ffffff', acc:'star',  ac:'#ffcf4a', fx:'#fff3b0'},
+ {name:'Hana',  power:'Gul',       hair:'long',     hc:'#ff8fc4', eye:'#e2468f', outfit:'#7fd18a', acc:'flower',ac:'#ff5fa8', fx:'#ffa8d4'},
+ {name:'Ryuu',  power:'Ajdar',     hair:'wild',     hc:'#7a3cff', eye:'#ff3c6a', outfit:'#20123a', acc:'horns', ac:'#e8e0ff', fx:'#b07bff'},
+];
+
+function hairBack(c){
+  const h=c.hc;
+  if(c.hair==='long') return `<path d="M42 95 Q36 200 60 222 L140 222 Q164 200 158 95 Z" fill="${h}"/>`;
+  if(c.hair==='ponytail') return `<path d="M140 60 Q190 70 178 150 Q170 190 150 205 Q165 150 150 100 Z" fill="${h}"/>`;
+  if(c.hair==='twintails') return `<path d="M50 80 Q8 110 22 190 Q30 215 44 222 Q34 160 58 110Z M150 80 Q192 110 178 190 Q170 215 156 222 Q166 160 142 110Z" fill="${h}"/>`;
+  if(c.hair==='bob') return `<path d="M44 92 Q40 150 58 156 L142 156 Q160 150 156 92 Z" fill="${h}"/>`;
+  return '';
+}
+function hairFront(c){
+  const h=c.hc, s='stroke="#0003" stroke-width="1.5"';
+  const cap=`M44 98 Q42 40 100 36 Q158 40 156 98 Q150 70 130 66 Q100 60 70 66 Q50 70 44 98Z`;
+  switch(c.hair){
+    case 'spiky': return `<path d="M40 100 L30 62 L52 70 L46 30 L72 52 L84 14 L100 46 L118 12 L128 50 L156 28 L150 68 L172 60 L160 100 Q150 72 128 70 L118 88 L108 68 L96 90 L86 68 L74 88 L68 70 Q50 74 40 100Z" fill="${h}" ${s}/>`;
+    case 'wild': return `<path d="M36 104 L18 78 L44 76 L26 44 L60 54 L58 18 L86 42 L100 8 L114 42 L142 18 L140 54 L174 44 L156 76 L182 78 L164 104 Q152 74 132 72 L124 96 L112 74 L100 98 L88 74 L76 96 L68 72 Q48 74 36 104Z" fill="${h}" ${s}/>`;
+    case 'short': return `<path d="M42 96 Q40 38 100 34 Q160 38 158 96 Q150 64 120 66 L110 80 L100 64 L88 80 L80 66 Q52 64 42 96Z" fill="${h}" ${s}/>`;
+    case 'bob': return `<path d="M42 110 Q36 36 100 34 Q164 36 158 110 Q150 72 120 70 Q110 84 100 70 Q74 86 62 70 Q48 80 42 110Z" fill="${h}" ${s}/>`;
+    default: return `<path d="${cap}" fill="${h}" ${s}/><path d="M60 68 Q70 96 66 104 Q80 84 84 66 Q96 92 100 100 Q104 84 104 64 Q120 90 134 100 Q128 80 124 64Z" fill="${h}"/>`;
+  }
+}
+function acc(c){
+  const a=c.ac;
+  switch(c.acc){
+    case 'scarf': return `<path d="M64 150 Q100 166 136 150 L140 166 Q100 182 60 166Z" fill="${a}"/><path d="M128 162 L150 205 L136 208 L120 168Z" fill="${a}"/>`;
+    case 'bolt': return `<path d="M150 40 L136 66 L148 66 L138 90 L164 58 L152 58 L162 40Z" fill="${a}" stroke="#0005" stroke-width="1.5"/>`;
+    case 'mask': return `<path d="M52 108 Q100 102 148 108 Q146 140 100 146 Q54 140 52 108Z" fill="${a}"/>`;
+    case 'star': return `<path d="M150 50 l6 12 13 2 -9 9 2 13 -12 -6 -12 6 2 -13 -9 -9 13 -2z" fill="${a}" stroke="#fff" stroke-width="1.5"/>`;
+    case 'flower': return `<g transform="translate(146 58)">${[0,72,144,216,288].map(r=>`<ellipse rx="7" ry="11" cy="-9" fill="${a}" transform="rotate(${r})"/>`).join('')}<circle r="5" fill="#ffe36b"/></g>`;
+    case 'horns': return `<path d="M58 50 Q40 20 52 6 Q58 30 74 44Z M142 50 Q160 20 148 6 Q142 30 126 44Z" fill="${a}" stroke="#0004" stroke-width="1.5"/>`;
+  }
+  return '';
+}
+function eye(x,c){
+  return `<ellipse cx="${x}" cy="102" rx="13" ry="16" fill="#fff"/>
+  <ellipse cx="${x}" cy="105" rx="10" ry="13" fill="${c.eye}"/>
+  <ellipse cx="${x}" cy="107" rx="5" ry="7" fill="#1a1020"/>
+  <circle cx="${x-4}" cy="99" r="3.5" fill="#fff"/><circle cx="${x+4}" cy="112" r="1.8" fill="#fff"/>
+  <path d="M${x-14} 90 Q${x} 82 ${x+14} 90" stroke="#1a1020" stroke-width="3" fill="none" stroke-linecap="round"/>`;
+}
+function charSVG(c){
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 260">
+  ${hairBack(c)}
+  <path d="M62 160 Q100 148 138 160 L150 240 Q100 252 50 240Z" fill="${c.outfit}" stroke="#0004" stroke-width="2"/>
+  <path d="M100 156 L100 244" stroke="#0002" stroke-width="2"/>
+  <rect x="54" y="206" width="92" height="9" rx="3" fill="${c.ac}"/>
+  <path d="M62 164 Q40 190 46 222 L58 220 Q56 196 70 178Z M138 164 Q160 190 154 222 L142 220 Q144 196 130 178Z" fill="${c.outfit}" stroke="#0004" stroke-width="2"/>
+  <circle cx="52" cy="226" r="8" fill="#ffe0c8"/><circle cx="148" cy="226" r="8" fill="#ffe0c8"/>
+  <rect x="90" y="140" width="20" height="20" fill="#f4cfb4"/>
+  <ellipse cx="100" cy="98" rx="56" ry="52" fill="#ffe0c8"/>
+  <ellipse cx="44" cy="104" rx="7" ry="10" fill="#f4cfb4"/><ellipse cx="156" cy="104" rx="7" ry="10" fill="#f4cfb4"/>
+  ${eye(78,c)}${eye(122,c)}
+  <ellipse cx="66" cy="124" rx="8" ry="4" fill="#ff9aa8" opacity=".5"/><ellipse cx="134" cy="124" rx="8" ry="4" fill="#ff9aa8" opacity=".5"/>
+  <path d="M93 130 Q100 136 107 130" stroke="#8a3a3a" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+  ${hairFront(c)}${acc(c)}
+  </svg>`;
+}
+CHARS.forEach(c=>{const img=new Image();img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(charSVG(c));c.img=img;});
+
+/* ---------- kamera va model ---------- */
+const video=document.getElementById('video');
+const cv=document.getElementById('fx'),cx=cv.getContext('2d');
+const statusEl=document.getElementById('status'),btn=document.getElementById('btn');
+let W=innerWidth,H=innerHeight;
+function resize(){W=innerWidth;H=innerHeight;cv.width=W*devicePixelRatio;cv.height=H*devicePixelRatio;}
+addEventListener('resize',resize);resize();
+
+let lmk=null;
+async function initModel(){
+  const fs=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const o=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},
+    runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.5});
+  try{lmk=await HandLandmarker.createFromOptions(fs,o('GPU'));}catch(e){lmk=await HandLandmarker.createFromOptions(fs,o('CPU'));}
+}
+function toScreen(p){
+  const vw=video.videoWidth||1280,vh=video.videoHeight||720;
+  const s=Math.max(W/vw,H/vh),dw=vw*s,dh=vh*s;
+  return {x:(1-p.x)*dw-(dw-W)/2,y:p.y*dh-(dh-H)/2};
+}
+const d3=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,(a.z||0)-(b.z||0));
+function fingers(lm){
+  let n=0;const w=lm[0];
+  [[8,6],[12,10],[16,14],[20,18]].forEach(([t,p])=>{if(d3(lm[t],w)>d3(lm[p],w)*1.12)n++;});
+  const palm=d3(lm[0],lm[9]);
+  if(d3(lm[4],lm[17])>palm*.95&&d3(lm[4],lm[5])>palm*.45)n++;
+  return n;
+}
+
+/* ---------- ochib-yopishni sanash ---------- */
+const G={state:{},count:0,lastAt:0,anchor:null};
+let hands=[];
+let cur=null; // hozirgi qahramon
+const parts=[];
+
+function detect(now){
+  if(!lmk||video.readyState<2||video.currentTime===detect.t)return;
+  detect.t=video.currentTime;
+  const r=lmk.detectForVideo(video,now);
+  hands=(r.landmarks||[]).map((lm,i)=>{
+    const pts=lm.map(toScreen);
+    return {pts,n:fingers(lm),id:(r.handedness?.[i]?.[0]?.categoryName||'h')+i,
+      palm:Math.hypot(pts[0].x-pts[9].x,pts[0].y-pts[9].y)};
+  });
+  for(const h of hands){
+    const key=h.id.replace(/\d$/,'');
+    const prev=G.state[key]||'open';
+    let st=prev;
+    if(h.n>=4) st='open'; else if(h.n<=1) st='fist';
+    if(prev==='open'&&st==='fist'){ // bir marta ochib-yopildi
+      G.count=Math.min(10,G.count+1);G.lastAt=now;G.anchor=key;
+      burst(h.pts[9].x,h.pts[9].y,'#ffffff',10,3);
+    }
+    G.state[key]=st;
+  }
+  // 1.2 soniya yangi yopish bo'lmasa va qo'l ochiq bo'lsa — chaqiramiz
+  if(G.count>0&&now-G.lastAt>1200&&G.state[G.anchor]==='open'){
+    summon(G.count-1);G.count=0;
+  }
+  if(G.count>0&&now-G.lastAt>4000)G.count=0;
+}
+function mainHand(){
+  if(!hands.length)return null;
+  return hands.find(h=>h.id.startsWith(G.anchor||''))||hands[0];
+}
+
+/* ---------- chaqirish effekti ---------- */
+function summon(i){
+  const h=mainHand();
+  const x=h?h.pts[9].x:W/2,y=h?h.pts[9].y:H/2;
+  if(cur){smoke(cur.x,cur.y,cur.size);} // eskisi tutun bo'lib yo'qoladi
+  const c=CHARS[i];
+  cur={c,i,x,y,tx:x,ty:y,t:0,size:Math.min(H*.55,360)};
+  smoke(x,y-cur.size*.4,cur.size);burst(x,y-cur.size*.4,c.fx,60,7);
+}
+function smoke(x,y,s){
+  for(let k=0;k<40;k++){const a=Math.random()*Math.PI*2,v=40+Math.random()*160;
+    parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-30,r:s*(.08+Math.random()*.12),life:1,dec:.9+Math.random()*.6,col:'smoke'});}
+}
+function burst(x,y,col,n,sp){
+  for(let k=0;k<n;k++){const a=Math.random()*Math.PI*2,v=(30+Math.random()*80)*sp/3;
+    parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,r:2+Math.random()*3,life:1,dec:.8+Math.random(),col});}
+}
+
+/* ---------- chizish ---------- */
+const BONES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+let prev=performance.now(),fps=0,fr=0,ft=prev;
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt=Math.min((now-prev)/1000,.05);prev=now;
+  detect(now);
+  fr++;if(now-ft>1000){fps=fr;fr=0;ft=now;}
+  statusEl.textContent=lmk?`${fps} fps · qo'llar: ${hands.length}${cur?' · '+cur.c.name:''}`:'model yuklanmoqda…';
+
+  cx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);cx.clearRect(0,0,W,H);
+  // qo'l skeleti
+  cx.strokeStyle='rgba(255,255,255,.4)';cx.lineWidth=1.2;
+  for(const h of hands){cx.beginPath();for(const[a,b]of BONES){cx.moveTo(h.pts[a].x,h.pts[a].y);cx.lineTo(h.pts[b].x,h.pts[b].y);}cx.stroke();}
+
+  // qahramon qo'lga ergashadi
+  if(cur){
+    const h=mainHand();
+    if(h){cur.tx=h.pts[9].x;cur.ty=Math.min(h.pts[12].y,h.pts[8].y)-h.palm*.2;}
+    const k=1-Math.pow(.002,dt);cur.x+=(cur.tx-cur.x)*k;cur.y+=(cur.ty-cur.y)*k;
+    cur.t+=dt;
+    const pop=Math.min(1,cur.t/.45),e=1-Math.pow(1-pop,3)+Math.sin(pop*Math.PI)*.18;
+    const s=cur.size*e,bob=Math.sin(cur.t*2.4)*6;
+    const x=cur.x-s*200/260/2,y=cur.y-s+bob;
+    // kuch aurasi
+    const g=cx.createRadialGradient(cur.x,y+s*.5,s*.1,cur.x,y+s*.5,s*.65);
+    g.addColorStop(0,cur.c.fx+'aa');g.addColorStop(1,cur.c.fx+'00');
+    cx.fillStyle=g;cx.beginPath();cx.arc(cur.x,y+s*.5,s*.65,0,7);cx.fill();
+    if(Math.random()<.6)burst(cur.x+(Math.random()-.5)*s*.6,y+s*(.3+Math.random()*.6),cur.c.fx,1,1.5);
+    if(cur.c.img.complete)cx.drawImage(cur.c.img,x,y,s*200/260,s);
+    // ism yorlig'i
+    if(pop>.6){
+      cx.font='800 22px system-ui,sans-serif';cx.textAlign='center';
+      const label=`${cur.i+1}. ${cur.c.name}`,sub=`Kuchi: ${cur.c.power}`;
+      cx.fillStyle='#000a';const w=Math.max(cx.measureText(label).width,120)+28;
+      cx.beginPath();cx.roundRect(cur.x-w/2,y-58,w,50,12);cx.fill();
+      cx.fillStyle=cur.c.fx;cx.fillText(label,cur.x,y-32);
+      cx.font='600 13px system-ui,sans-serif';cx.fillStyle='#fff';cx.fillText(sub,cur.x,y-15);
+    }
+  }
+
+  // zarrachalar
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i];p.life-=dt*p.dec;if(p.life<=0){parts.splice(i,1);continue;}
+    p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=.96;p.vy*=.96;
+    if(p.col==='smoke'){p.r*=1+dt*.8;cx.fillStyle=`rgba(235,235,240,${p.life*.55})`;}
+    else{cx.fillStyle=p.col;cx.globalAlpha=p.life;}
+    cx.beginPath();cx.arc(p.x,p.y,p.r,0,7);cx.fill();cx.globalAlpha=1;
+  }
+
+  // sanagich
+  if(G.count>0){
+    const h=mainHand();const x=h?h.pts[0].x:W/2,y=h?h.pts[0].y+40:H-80;
+    const left=Math.max(0,1-(now-G.lastAt)/1200);
+    cx.strokeStyle='#ff8a3d';cx.lineWidth=4;cx.beginPath();cx.arc(x,y,26,-Math.PI/2,-Math.PI/2+Math.PI*2*left);cx.stroke();
+    cx.fillStyle='#000b';cx.beginPath();cx.arc(x,y,22,0,7);cx.fill();
+    cx.fillStyle='#fff';cx.font='800 22px system-ui,sans-serif';cx.textAlign='center';cx.textBaseline='middle';
+    cx.fillText(G.count,x,y);cx.textBaseline='alphabetic';
+  }
+}
+
+/* ---------- start ---------- */
+async function start(){
+  btn.style.display='none';
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'},audio:false});
+    video.srcObject=stream;await video.play();
+    document.querySelector('#start p').textContent='Model yuklanmoqda…';
+    await initModel();
+    document.getElementById('start').remove();
+    requestAnimationFrame(loop);
+  }catch(e){
+    console.error(e);btn.style.display='';
+    document.querySelector('#start p').textContent='Xato: '+(e.message||e)+'. Manzil satridagi kamera belgisini bosib ruxsat bering, keyin “Qayta urinish”ni bosing.';
+  }
+}
+btn.onclick=start;start();
+// sinov uchun: ?test=3 bo'lsa kamerasiz 3-qahramonni ko'rsatadi
+window.__test=(i)=>{document.getElementById('start')?.remove();requestAnimationFrame(loop);summon(i);};
+</script>
+</body>
+</html>
