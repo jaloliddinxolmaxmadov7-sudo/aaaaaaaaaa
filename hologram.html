@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hologram Yer</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
+  #video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);filter:brightness(.7) saturate(.8)}
+  #three,#hud{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+  #status{position:fixed;left:10px;bottom:8px;font-size:12px;opacity:.6;color:#9feaff}
+  #hint{position:fixed;left:50%;top:14px;transform:translateX(-50%);font-size:14px;color:#bff3ff;background:#00141c99;border:1px solid #4fd8ff55;padding:8px 16px;border-radius:20px;text-align:center;max-width:92vw;transition:opacity .5s}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#02080c;z-index:5;text-align:center;padding:20px}
+  #start h1{margin:0;font-weight:300;font-size:40px;color:#bff3ff}
+  #start p{margin:0;opacity:.75;max-width:420px;line-height:1.5}
+  #btn{font-size:18px;padding:14px 30px;border-radius:40px;border:1px solid #4fd8ff;background:transparent;color:#fff;cursor:pointer;box-shadow:0 0 25px #4fd8ff66}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
+</script>
+</head>
+<body>
+<video id="video" playsinline muted autoplay></video>
+<canvas id="three"></canvas>
+<canvas id="hud"></canvas>
+<div id="hint">✊ Qo'lni yuming → ✋ oching: Yer chiqadi · 🤏 Ikkinchi qo'l: bosh va ko'rsatkich barmoq bilan kattalashtiring / kichraytiring</div>
+<div id="status">yuklanmoqda…</div>
+<div id="start">
+  <h1>Hologram Yer</h1>
+  <p>Yuqorida chiqqan oynada kameraga <b>“Ruxsat berish”</b>ni bosing.</p>
+  <button id="btn" style="display:none">Qayta urinish</button>
+</div>
+<script>window.LAND="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPwAB/3gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAv/0f///ccAAAAAAAIAAAAAAAAAAAAAAAAAAAAABP//h////+AAAAfAAAEAAAeAAAAAAAAAAAAAAAAGPRv8/////8AAAXoAAAAAAAAcAAAAAAAAAAAAAADgAIfg//////AAACAAAAAAAAAcAAAAAAAAAAAAAAAfzp3gAH///+AAAAAAAAHAAA//4AA/wAAAAAAAAAfAAmAAAB///8AAAAAAAA4AAT//gAAkAAAAAAAAAAf9z03MAA///4AAAAAAABgDA/////wDgAAAwAEAAAB/wMr/AAf/+sAgAACgAAwHf/////7/+IABAB//4/M/8uGHgAv//wAAAAP8AADnf/////////08wD/////gQ/mH8Av/4AAAAD//xn//r////////////C////////+B7gf/gAAAAH/94//+////////////GH////////2P9Af4AH4AAPz+H///////////////Agf//////9EA2AP4ADAAA/n////////////////+AD///////8APEAHwAAAAD/P////////////////4AD/5/////4APwAAgAAAAH/H//////////////w/AAA2AD////4APzAAAAAAAD/D////////////+BjQAAAEgA////8AH/gAAAAAOAOj////////////4APgAAAQAAP////wX/gAAAAAEBsP////////////wAPgAACAAAH////+f/8AAAAASAhf////////////AAPAAAAAAAD/////f/+AAAAA3D//////////////+AOAAAAAAAB/////P/8AAAAAHn//////////////8AIAAAAAAAB//////8AAAAAAIf//////////////9AQAAAAAAAAf/////2HAAAAAH///////////////6AAAAAAAAAAf/////+AgAAAAB////v//////////4AAAAAAAAAAf//////wAAAAAB///yf//////////gAAAAAAAAAAf/////6AAAAAAB/z/gP//////////DAAAAAAAAAAf/////gAAAAAA/wY/AD/////////4HAAAAAAAAAAf////+AAAAAAA/gGf3n/////////wEAAAAAAAAAAP////+AAAAAAA/AAZ//////////lgGAAAAAAAAAAP////8AAAAAAA/AKM//////////hwEAAAAAAAAAAH////4AAAAAAAIPgAX/////////4wcAAAAAAAAAAD////8AAAAAAAN/gCC/////////gz4AAAAAAAAAAB////gAAAAAAAf/gAA/////////wCgAAAAAAAAAAA////AAAAAAAA//8cB/////////4EAAAAAAAAAAAAX///AAAAAAAB///f//////////4AAAAAAAAAAAAAH/5hAAAAAAAB//////z///////4AAAAAAAAAAAAAb/gBgAAAAAAH////+/5///////wAAAAAAAAAAAAAF/gAgAAAAAAP////+/4f//////wAAAAAAAAAAAAAA/gAAAAAAAAP////+f8wH/////oAAAAAAAAAAAAAAfgAAAAAAAAf/////P/4D/////IAAAAAAAAAAAAAAPgAYAAAAAAf/////v/8D/8f/4AAAAAAAAAAAAAAAPwwOAAAAAAf/////n/wA/8P+AAAAAAAAAAAAAAAAH5wAwAAAAAf/////n/wAfwH8wAAAAAAAAAAAAAAAB/wAAAAAAAf/////z/gAfgF+AMAAAAAAAAAAAAAAAD8AAAAAAAf/////z+AAeAF/AIAAAAAAAAAAAAAAAB+AAAAAAAf/////94AAOAB/gMAAAAAAAAAAAAAAAAMAAAAAAAf//////AAAOAA/gKAAAAAAAAAAAAAAAAEBQAAAAAf/////+MAAOAAHAFAAAAAAAAAAAAAAAACDfgAAAAH//////8AAGAACAHAAAAAAAAAAAAAAAABP/wAAAAH//////4AAFABgABAAAAAAAAAAAAAAAAAP/4AAAAD//////4AABAAwAAAAAAAAAAAAAAAAAAAP//gAAAA+D////wAAAAGYBgAAAAAAAAAAAAAAAAAH//wAAAAAA////gAAAADYHBAAAAAAAAAAAAAAAAAP//wAAAAAAf///AAAAABoPgQAAAAAAAAAAAAAAAAf//wAAAAAA///+AAAAAAw/OAAAAAAAAAAAAAAABg///+AAAAAA///8AAAAAAYfACAAAAAAAAAAAAAAAA////AAAAAA///4AAAAAAefYCYAAAAAAAAAAAAAAA////8AAAAAf//4AAAAAAMCAj/BAAAAAAAAAAAAAA/////AAAAAP//4AAAAAAEAUAPgAAAAAAAAAAAAAAf////gAAAAP//wAAAAAADAAAPwQAAAAAAAAAAAAAf////gAAAAH//wAAAAAAAPgAPYAAAAAAAAAAAAAAP////AAAAAH//wAAAAAAAASAAMDAAAAAAAAAAAAAP///+AAAAAH//4AAAAAAAAAAAAAAAAAAAAAAAAAAH///+AAAAAH//4AAAAAAAAAHiAAAAAAAAAAAAAAAH///8AAAAAP//4IAAAAAAAAvDAAEAAAAAAAAAAAAD///8AAAAAP//4cAAAAAAAB/jgAAAAAAAAAAAAAAA///8AAAAAP//x4AAAAAAAH/7gAAAAAAAAAAAAAAAf//8AAAAAP//B4AAAAAAAH//gAAAAAAAAAAAAAAAf//4AAAAAH/+AwAAAAAAAf//4AAAAAAAAAAAAAAAf//4AAAAAH//BwAAAAAAB///4AIAAAAAAAAAAAAAf//AAAAAAD//BwAAAAAAD///+AAAAAAAAAAAAAAAf/8AAAAAAD/+BgAAAAAAD///+AAAAAAAAAAAAAAAf/8AAAAAAD/8AAAAAAAAH////AAAAAAAAAAAAAAAf/8AAAAAAD/8AAAAAAAAD////AAAAAAAAAAAAAAA//4AAAAAAB/4AAAAAAAAD////AAAAAAAAAAAAAAA//wAAAAAAA/wAAAAAAAAB////AAAAAAAAAAAAAAA//gAAAAAAA/gAAAAAAAAB/h/+AAAAAAAAAAAAAAQ//gAAAAAAA/AAAAAAAAAB8Av+AAAAAAAAAAAAAAA/8AAAAAAAAAAAAAAAAAAAAAP8AAQAAAAAAAAAAAB/8AAAAAAAAAAAAAAAAAAAAAH8AAAAAAAAAAAAAAB/8AAAAAAAAAAAAAAAAAAAAADQAAOAAAAAAAAAAAB/gAAAAAAAAAAAAAAAAAAAAAAAAAMAAAAAAAAAAAB/AAAAAAAAAAAAAAAAAAAAAAAoAAIAAAAAAAAAAAB/AAAAAAAAAAAAAAAAAAAAAAAQAAgAAAAAAAAAAAB+AAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAAAAD4AAAAAAAAAAAAAAAAAAAAAAAAAHAAAAAAAAAAAAB8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAAAAHwAAAH/OBP4AAAAAAAAAAAAAAAAEAAAAAAAAAAAB//8B///////wAAAAAAAAAAAAAAB/AAAAAAAAAACP//8H////////8AAAAAAAAAAAAAA/gAAAAAQf//////8//////////8AAAAAAAAAAwAZ3wAAAAD///////////////////8AAAAAAA+QD////gAAAAP///////////////////wAAAAA/////////AAAAD////////////////////AAAAAJ///////4AAAAH/////////////////////gAAAB///////9wAAHg//////////////////////4AAAAH///////gAAPgD////////////////////+AAAAB/////////8AAP/////////////////////+AAAAH//////////n////////////////////////4A/AP/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////";</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+
+const video=document.getElementById('video');
+const hud=document.getElementById('hud'), hx=hud.getContext('2d');
+const statusEl=document.getElementById('status'), hintEl=document.getElementById('hint');
+const btn=document.getElementById('btn');
+const CYAN=0x4fd8ff;
+
+/* ---------- Three ---------- */
+const renderer=new THREE.WebGLRenderer({canvas:document.getElementById('three'),alpha:true,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene();
+let W=innerWidth,H=innerHeight;
+const cam=new THREE.OrthographicCamera(-W/2,W/2,H/2,-H/2,-5000,5000);
+function resize(){
+  W=innerWidth;H=innerHeight;renderer.setSize(W,H,false);
+  cam.left=-W/2;cam.right=W/2;cam.top=H/2;cam.bottom=-H/2;cam.updateProjectionMatrix();
+  hud.width=W*devicePixelRatio;hud.height=H*devicePixelRatio;
+}
+
+const uni={uColor:{value:new THREE.Color(CYAN)},uReveal:{value:-1.2},uOpacity:{value:1},uSize:{value:2.5*Math.min(devicePixelRatio,2)}};
+const vsh=`uniform float uSize;varying float vF;varying float vY;
+void main(){vec4 mv=modelViewMatrix*vec4(position,1.);vec3 n=normalize(mat3(modelViewMatrix)*position);
+vF=n.z>0.?0.35+0.65*n.z:0.12;vY=position.y;gl_PointSize=uSize*(0.7+0.5*max(n.z,0.));gl_Position=projectionMatrix*mv;}`;
+const fshP=`uniform vec3 uColor;uniform float uReveal,uOpacity;varying float vF;varying float vY;
+void main(){if(vY>uReveal)discard;float d=length(gl_PointCoord-.5);if(d>.5)discard;
+float edge=smoothstep(.04,0.,abs(vY-uReveal));
+gl_FragColor=vec4(mix(uColor,vec3(1.),edge),(1.-d*1.6)*vF*uOpacity+edge);}`;
+const fshL=`uniform vec3 uColor;uniform float uReveal,uOpacity;varying float vF;varying float vY;
+void main(){if(vY>uReveal)discard;gl_FragColor=vec4(uColor,vF*.35*uOpacity);}`;
+const mk=(f)=>new THREE.ShaderMaterial({uniforms:uni,vertexShader:vsh,fragmentShader:f,transparent:true,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending});
+
+const globe=new THREE.Group();scene.add(globe);
+const tiltG=new THREE.Group();globe.add(tiltG);
+const spin=new THREE.Group();tiltG.add(spin);
+tiltG.rotation.z=-0.41; // Yer o'qi og'ishi
+
+// quruqlik nuqtalari
+(function(){
+  const bin=atob(window.LAND);const GW=240,GH=120;const pos=[];
+  for(let i=0;i<GW*GH;i++){
+    if(!((bin.charCodeAt(i>>3)>>(7-(i&7)))&1))continue;
+    const r=Math.floor(i/GW),c=i%GW;
+    const lat=(89-178*r/(GH-1))*Math.PI/180, lon=(-179.5+359*c/(GW-1))*Math.PI/180;
+    pos.push(Math.cos(lat)*Math.sin(lon),Math.sin(lat),Math.cos(lat)*Math.cos(lon));
+  }
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  spin.add(new THREE.Points(g,mk(fshP)));
+})();
+// kenglik/uzunlik to'ri
+(function(){
+  const p=[];const seg=72;
+  for(let la=-75;la<=75;la+=15){const a=la*Math.PI/180;
+    for(let i=0;i<seg;i++){const b1=i/seg*Math.PI*2,b2=(i+1)/seg*Math.PI*2;
+      p.push(Math.cos(a)*Math.sin(b1),Math.sin(a),Math.cos(a)*Math.cos(b1),Math.cos(a)*Math.sin(b2),Math.sin(a),Math.cos(a)*Math.cos(b2));}}
+  for(let lo=0;lo<180;lo+=20){const b=lo*Math.PI/180;
+    for(let i=0;i<seg;i++){const a1=i/seg*Math.PI*2,a2=(i+1)/seg*Math.PI*2;
+      p.push(Math.sin(a1)*Math.sin(b),Math.cos(a1),Math.sin(a1)*Math.cos(b),Math.sin(a2)*Math.sin(b),Math.cos(a2),Math.sin(a2)*Math.cos(b));}}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(p,3));
+  spin.add(new THREE.LineSegments(g,mk(fshL)));
+})();
+
+/* ---------- MediaPipe ---------- */
+let lmk=null;
+async function initModel(){
+  const fs=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const o=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},
+    runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.5});
+  try{lmk=await HandLandmarker.createFromOptions(fs,o('GPU'));}catch(e){lmk=await HandLandmarker.createFromOptions(fs,o('CPU'));}
+}
+function toScreen(p){
+  const vw=video.videoWidth||1280,vh=video.videoHeight||720;
+  const s=Math.max(W/vw,H/vh),dw=vw*s,dh=vh*s;
+  return {x:(1-p.x)*dw-(dw-W)/2,y:p.y*dh-(dh-H)/2};
+}
+const d3=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,(a.z||0)-(b.z||0));
+function fingers(lm){
+  let n=0;const w=lm[0];
+  [[8,6],[12,10],[16,14],[20,18]].forEach(([t,p])=>{if(d3(lm[t],w)>d3(lm[p],w)*1.12)n++;});
+  const palm=d3(lm[0],lm[9]);
+  if(d3(lm[4],lm[17])>palm*.95&&d3(lm[4],lm[5])>palm*.45)n++;
+  return n;
+}
+
+/* ---------- holat ---------- */
+const S={open:false,prog:0,primary:null,x:W/2,y:H/2,tx:W/2,ty:H/2,base:150,zoom:1,tzoom:1,lastSeen:0,flash:0,
+  fistAt:{},fistStart:{},pinch:null,tilt:0,spinV:.35};
+let hands=[];
+
+function detect(now){
+  if(!lmk||video.readyState<2||video.currentTime===detect.t)return;
+  detect.t=video.currentTime;
+  const r=lmk.detectForVideo(video,now);
+  hands=(r.landmarks||[]).map((lm,i)=>{
+    const pts=lm.map(toScreen);
+    return {lm,pts,n:fingers(lm),label:(r.handedness&&r.handedness[i]&&r.handedness[i][0].categoryName)||('h'+i),
+      palm:Math.hypot(pts[0].x-pts[9].x,pts[0].y-pts[9].y)};
+  });
+  // bir xil yorliq bo'lib qolsa ajratamiz
+  if(hands.length===2&&hands[0].label===hands[1].label){hands[0].label+='0';hands[1].label+='1';}
+
+  for(const h of hands){
+    if(h.n<=1){S.fistAt[h.label]=now; if(S.fistStart[h.label]==null)S.fistStart[h.label]=now;}
+    else S.fistStart[h.label]=null;
+
+    // ✊ -> ✋ : ochish
+    if(!S.open&&h.n>=4&&S.fistAt[h.label]&&now-S.fistAt[h.label]<1200){
+      S.open=true;S.primary=h.label;S.flash=1;S.fistAt[h.label]=0;
+      S.x=S.tx=(h.pts[0].x+h.pts[9].x)/2;S.y=S.ty=h.pts[9].y-h.palm*2;
+    }
+    // ochiq paytda asosiy qo'l mushtga aylansa (0.35s) — yopish
+    if(S.open&&h.label===S.primary&&h.n<=1&&S.fistStart[h.label]&&now-S.fistStart[h.label]>350){
+      S.open=false;S.fistStart[h.label]=null;S.fistAt[h.label]=0;
+    }
+  }
+
+  const prim=hands.find(h=>h.label===S.primary);
+  if(prim){
+    S.lastSeen=now;
+    S.base=Math.max(70,prim.palm*1.5);
+    const R=S.base*S.zoom;
+    S.tx=(prim.pts[0].x+prim.pts[9].x)/2;
+    S.ty=Math.min(prim.pts[12].y,prim.pts[8].y)-R*0.85-prim.palm*0.25;
+    S.tilt=Math.atan2(prim.pts[9].x-prim.pts[0].x,prim.pts[0].y-prim.pts[9].y);
+  }
+  // ikkinchi qo'l: chimchilash bilan masshtab
+  S.pinch=null;
+  const sec=hands.find(h=>h.label!==S.primary);
+  if(S.open&&sec){
+    const a=sec.pts[4],b=sec.pts[8];
+    const ratio=Math.hypot(a.x-b.x,a.y-b.y)/Math.max(sec.palm,1);
+    const t=Math.min(1,Math.max(0,(ratio-0.12)/1.1));
+    S.tzoom=0.45+t*2.6;
+    S.pinch={a,b,z:S.tzoom};
+  }
+  if(S.open&&S.lastSeen&&now-S.lastSeen>3000)S.open=false;
+}
+
+/* ---------- HUD (2D) ---------- */
+const BONES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+function drawHUD(t){
+  const dpr=devicePixelRatio;hx.setTransform(dpr,0,0,dpr,0,0);hx.clearRect(0,0,W,H);
+  hx.lineCap='round';
+  // qo'l skeleti
+  for(const h of hands){
+    const isP=h.label===S.primary&&S.open;
+    hx.strokeStyle=isP?'rgba(79,216,255,.7)':'rgba(191,243,255,.45)';hx.lineWidth=1.3;
+    hx.beginPath();for(const[a,b]of BONES){hx.moveTo(h.pts[a].x,h.pts[a].y);hx.lineTo(h.pts[b].x,h.pts[b].y);}hx.stroke();
+    hx.fillStyle='rgba(191,243,255,.8)';for(const p of h.pts){hx.beginPath();hx.arc(p.x,p.y,2,0,7);hx.fill();}
+  }
+  const p=S.prog; if(p<=0.01) return;
+  const R=S.base*S.zoom*easeOut(p), cx=S.x, cy=S.y;
+  hx.save();hx.globalCompositeOperation='lighter';
+  // atmosfera
+  const g=hx.createRadialGradient(cx,cy,R*.9,cx,cy,R*1.35);
+  g.addColorStop(0,'rgba(79,216,255,0)');g.addColorStop(.25,`rgba(79,216,255,${.28*p})`);g.addColorStop(1,'rgba(79,216,255,0)');
+  hx.fillStyle=g;hx.beginPath();hx.arc(cx,cy,R*1.35,0,7);hx.fill();
+  hx.shadowColor='#4fd8ff';hx.shadowBlur=12;
+  hx.strokeStyle=`rgba(79,216,255,${.8*p})`;
+  // aylanadigan halqalar
+  ring(cx,cy,R*1.18,t*.4,[R*.5,R*.15,R*.25,R*.3],1.6);
+  ring(cx,cy,R*1.28,-t*.25,[4,9],1);
+  hx.strokeStyle=`rgba(79,216,255,${.45*p})`;
+  ring(cx,cy,R*1.42,t*.12,[R*1.2,R*.4],3);
+  // shkala chiziqlari
+  hx.lineWidth=1;hx.beginPath();
+  for(let i=0;i<72;i++){const a=i/72*Math.PI*2-t*.12,l=i%6===0?10:4;
+    hx.moveTo(cx+Math.cos(a)*R*1.5,cy+Math.sin(a)*R*1.5);hx.lineTo(cx+Math.cos(a)*(R*1.5+l),cy+Math.sin(a)*(R*1.5+l));}
+  hx.stroke();
+  // ochilish chaqnashi
+  if(S.flash>0){hx.strokeStyle=`rgba(255,255,255,${S.flash})`;hx.lineWidth=2;hx.beginPath();hx.arc(cx,cy,R*(1.6+(1-S.flash)*1.2),0,7);hx.stroke();}
+  // yozuvlar
+  hx.shadowBlur=6;hx.fillStyle=`rgba(191,243,255,${p})`;hx.font='600 12px system-ui,sans-serif';
+  const lx=cx+R*1.55+14, ly=cy-R*.55;
+  hx.strokeStyle=`rgba(79,216,255,${.6*p})`;hx.lineWidth=1;
+  hx.beginPath();hx.moveTo(cx+R*.75,cy-R*.75);hx.lineTo(lx-8,ly-4);hx.lineTo(lx+120,ly-4);hx.stroke();
+  [['YER · EARTH',0],['Radius  6 371 km',16],[`Masshtab  x${S.zoom.toFixed(2)}`,32],[`Aylanish  ${(S.rotDeg|0)}°`,48],['Tizim  ONLAYN',64]]
+    .forEach(([s,o])=>hx.fillText(s,lx,ly+10+o));
+  hx.restore();
+  // chimchilash chizig'i
+  if(S.pinch){
+    const {a,b,z}=S.pinch;hx.save();hx.strokeStyle='#4fd8ff';hx.shadowColor='#4fd8ff';hx.shadowBlur=10;hx.lineWidth=2;
+    hx.setLineDash([5,5]);hx.beginPath();hx.moveTo(a.x,a.y);hx.lineTo(b.x,b.y);hx.stroke();hx.setLineDash([]);
+    [a,b].forEach(q=>{hx.beginPath();hx.arc(q.x,q.y,7,0,7);hx.stroke();});
+    hx.fillStyle='#bff3ff';hx.font='600 13px system-ui,sans-serif';
+    hx.fillText(`x${z.toFixed(2)}`,(a.x+b.x)/2+12,(a.y+b.y)/2);hx.restore();
+  }
+}
+function ring(cx,cy,r,a0,dash,w){hx.lineWidth=w;hx.setLineDash(dash);hx.lineDashOffset=-a0*r;hx.beginPath();hx.arc(cx,cy,r,0,Math.PI*2);hx.stroke();hx.setLineDash([]);}
+const easeOut=x=>1-Math.pow(1-x,3)+Math.sin(x*Math.PI)*.08;
+
+/* ---------- sikl ---------- */
+let prev=performance.now(),fps=0,fr=0,ft=prev;
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt=Math.min((now-prev)/1000,.05);prev=now;
+  detect(now);
+  fr++;if(now-ft>1000){fps=fr;fr=0;ft=now;}
+  statusEl.textContent=lmk?`hologram · ${fps} fps · qo'llar: ${hands.length} · ${S.open?'Yer ochiq':'yopiq'}`:'model yuklanmoqda…';
+  hintEl.style.opacity=S.open?.35:1;
+
+  const k=1-Math.pow(.0005,dt);
+  S.x+=(S.tx-S.x)*k;S.y+=(S.ty-S.y)*k;
+  S.zoom+=(S.tzoom-S.zoom)*(1-Math.pow(.004,dt));
+  S.prog=Math.max(0,Math.min(1,S.prog+(S.open?dt/0.8:-dt/0.45)));
+  S.flash=Math.max(0,S.flash-dt*1.6);
+
+  const R=S.base*S.zoom*easeOut(S.prog);
+  globe.visible=S.prog>0.01;
+  globe.position.set(S.x-W/2,H/2-S.y,0);
+  globe.scale.setScalar(Math.max(R,.001));
+  globe.rotation.z=-S.tilt*.4;
+  spin.rotation.y+=dt*S.spinV;S.rotDeg=(spin.rotation.y*180/Math.PI)%360;
+  uni.uReveal.value=-1.05+S.prog*2.15;
+  uni.uOpacity.value=Math.min(1,S.prog*1.5);
+  uni.uSize.value=Math.max(1.6,Math.min(4,R/70))*Math.min(devicePixelRatio,2);
+
+  renderer.render(scene,cam);
+  drawHUD(now/1000);
+}
+
+/* ---------- start ---------- */
+addEventListener('resize',resize);resize();
+async function start(){
+  btn.style.display='none';
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'},audio:false});
+    video.srcObject=stream;await video.play();
+    document.querySelector('#start p').textContent='Model yuklanmoqda…';
+    await initModel();
+    document.getElementById('start').remove();
+    requestAnimationFrame(loop);
+  }catch(e){
+    console.error(e);btn.style.display='';
+    document.querySelector('#start p').textContent='Xato: '+(e.message||e)+'. Manzil satridagi kamera belgisini bosib ruxsat bering, keyin “Qayta urinish”ni bosing.';
+  }
+}
+btn.onclick=start;start();
+</script>
+</body>
+</html>
