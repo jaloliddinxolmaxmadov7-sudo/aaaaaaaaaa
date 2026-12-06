@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hand Figure</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,Segoe UI,Arial,sans-serif;color:#fff}
+  video,canvas{position:fixed;inset:0;width:100%;height:100%}
+  video{object-fit:cover;transform:scaleX(-1);filter:brightness(.85) saturate(.9)}
+  #title{position:fixed;top:6%;left:0;right:0;text-align:center;font-size:clamp(18px,3vw,30px);letter-spacing:.02em;font-weight:300;text-shadow:0 0 12px #000;pointer-events:none}
+  #hud{position:fixed;bottom:14px;left:14px;font-size:13px;opacity:.85;line-height:1.5;background:rgba(0,0,0,.45);padding:8px 12px;border-radius:10px;pointer-events:none}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;background:#05060a;z-index:9;text-align:center;padding:20px}
+  #start button{font-size:18px;padding:14px 30px;border:0;border-radius:30px;background:#d946ef;color:#fff;cursor:pointer}
+  #start p{max-width:420px;opacity:.7;margin:0;font-size:14px}
+  #msg{color:#fca5a5;min-height:1.2em}
+</style>
+</head>
+<body>
+<div id="start">
+  <h1 style="font-weight:300;margin:0">Hand Figure</h1>
+  <p>Kamera oldida qo'lingizni ko'rsating. Barmoqlar soni shaklni tanlaydi, ikki qo'l esa uni kattalashtiradi va aylantiradi.</p>
+  <button id="go">Kamerani yoqish</button>
+  <div id="msg"></div>
+</div>
+<video id="cam" playsinline muted></video>
+<canvas id="gl"></canvas>
+<div id="title">just figure</div>
+<div id="hud">1 barmoq – uchqun · 2 – oktaedr · 3 – tetraedr · 4 – kub · 5 – dodekaedr<br>Ikki qo'l: orasi = o'lcham, burchak = aylanish</div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { HandLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm';
+
+const $ = id => document.getElementById(id);
+const video = $('cam'), canvas = $('gl');
+let W = innerWidth, H = innerHeight;
+
+const renderer = new THREE.WebGLRenderer({canvas, alpha:true, antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const FOV = 50;
+const camera = new THREE.PerspectiveCamera(FOV, W/H, 1, 5000);
+function resize(){
+  W = innerWidth; H = innerHeight;
+  renderer.setSize(W, H, false);
+  camera.aspect = W/H;
+  camera.position.z = (H/2)/Math.tan(THREE.MathUtils.degToRad(FOV/2)); // 1 unit = 1 pixel at z=0
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+// ---- shapes (wireframe, glowing) ----
+const defs = {
+  2: {geo:()=>new THREE.OctahedronGeometry(1), color:0x38bdf8},
+  3: {geo:()=>new THREE.TetrahedronGeometry(1), color:0xfacc15},
+  4: {geo:()=>new THREE.BoxGeometry(1.4,1.4,1.4), color:0xf472b6},
+  5: {geo:()=>new THREE.DodecahedronGeometry(1), color:0xe879f9},
+};
+const shapes = {};
+for (const k in defs){
+  const g = new THREE.Group();
+  const edges = new THREE.EdgesGeometry(defs[k].geo());
+  const mat = new THREE.LineBasicMaterial({color:defs[k].color});
+  g.add(new THREE.LineSegments(edges, mat));
+  // fake glow: slightly bigger translucent copies
+  for (const s of [1.015,1.03]){
+    const l = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({color:defs[k].color, transparent:true, opacity:.35/(s>1.02?2:1)}));
+    l.scale.setScalar(s); g.add(l);
+  }
+  g.visible = false; scene.add(g); shapes[k] = g;
+}
+// spark for 1 finger
+const spark = new THREE.Group();
+{
+  const c = document.createElement('canvas'); c.width=c.height=64;
+  const x = c.getContext('2d'), gr = x.createRadialGradient(32,32,0,32,32,32);
+  gr.addColorStop(0,'rgba(255,255,255,1)'); gr.addColorStop(.25,'rgba(120,220,255,.9)'); gr.addColorStop(1,'rgba(0,150,255,0)');
+  x.fillStyle = gr; x.fillRect(0,0,64,64);
+  const tex = new THREE.CanvasTexture(c);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map:tex, blending:THREE.AdditiveBlending, depthTest:false}));
+  sp.scale.set(70,40,1); spark.add(sp);
+}
+spark.visible = false; scene.add(spark);
+
+// ---- hand math ----
+const d = (a,b)=>Math.hypot(a.x-b.x, a.y-b.y);
+function fingers(lm){
+  const w = lm[0]; let n = 0;
+  for (const [t,p] of [[8,6],[12,10],[16,14],[20,18]]) if (d(lm[t],w) > d(lm[p],w)*1.12) n++;
+  if (d(lm[4],lm[17]) > d(lm[3],lm[17])*1.08 && d(lm[4],lm[5]) > d(lm[3],lm[5])*0.9) n++;
+  return n;
+}
+// landmark (mirrored, object-fit: cover) -> world coords
+function toWorld(p){
+  const vw = video.videoWidth||1280, vh = video.videoHeight||720;
+  const s = Math.max(W/vw, H/vh);
+  const sx = W/2 + ((1-p.x)-0.5)*vw*s;
+  const sy = H/2 + (p.y-0.5)*vh*s;
+  return new THREE.Vector3(sx-W/2, H/2-sy, 0);
+}
+const palm = lm => toWorld({x:(lm[0].x+lm[5].x+lm[17].x+lm[9].x)/4, y:(lm[0].y+lm[5].y+lm[17].y+lm[9].y)/4});
+
+// ---- smoothed state ----
+const st = {pos:new THREE.Vector3(0,0,0), size:60, roll:0, count:0, shown:0};
+let spin = 0;
+const lerp = THREE.MathUtils.lerp;
+
+function update(res){
+  const hands = res && res.landmarks ? res.landmarks : [];
+  Object.values(shapes).forEach(s=>s.visible=false); spark.visible=false;
+  if (!hands.length) return;
+
+  const counts = hands.map(fingers);
+  const total = Math.max(...counts);
+  const pts = hands.map(palm);
+  let target, size, roll;
+  if (hands.length >= 2){
+    target = pts[0].clone().add(pts[1]).multiplyScalar(.5);
+    size = pts[0].distanceTo(pts[1]) * 0.42;
+    roll = Math.atan2(pts[1].y-pts[0].y, pts[1].x-pts[0].x);
+  } else {
+    const lm = hands[0], hs = d(lm[0],lm[9]) * Math.max(W,H);
+    target = pts[0].clone().add(new THREE.Vector3(0, hs*1.2, 0));
+    size = hs * 0.75;
+    roll = Math.atan2(-(lm[9].y-lm[0].y), -(lm[9].x-lm[0].x)) + Math.PI/2;
+  }
+  // when two hands show different counts, use the bigger one
+  const k = lerp(0.35,0.35,0);
+  st.pos.lerp(target, k);
+  st.size = lerp(st.size, size, k);
+  st.roll = lerp(st.roll, roll, k);
+  st.count = total;
+
+  if (total === 1){
+    // spark sits on the fingertip
+    const tip = toWorld(hands[counts.indexOf(1)][8]);
+    spark.position.copy(tip); spark.visible = true;
+    spark.scale.setScalar(1 + .15*Math.sin(performance.now()/80));
+    return;
+  }
+  const key = Math.min(Math.max(total,2),5);
+  const s = shapes[key];
+  s.visible = true;
+  s.position.copy(st.pos);
+  s.scale.setScalar(Math.max(18, st.size));
+  spin += 0.02;
+  s.rotation.set(spin*.7, spin, st.roll);
+}
+
+// ---- boot ----
+let landmarker, lastT = -1;
+async function boot(){
+  $('msg').textContent = 'Yuklanmoqda…';
+  const stream = await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720,facingMode:'user'}, audio:false});
+  video.srcObject = stream; await video.play();
+  const fs = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const opts = (delegate)=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate}, runningMode:'VIDEO', numHands:2});
+  try { landmarker = await HandLandmarker.createFromOptions(fs, opts('GPU')); }
+  catch(e){ landmarker = await HandLandmarker.createFromOptions(fs, opts('CPU')); }
+  $('start').remove();
+  loop();
+}
+function loop(){
+  requestAnimationFrame(loop);
+  if (video.readyState >= 2 && video.currentTime !== lastT){
+    lastT = video.currentTime;
+    update(landmarker.detectForVideo(video, performance.now()));
+  }
+  renderer.render(scene, camera);
+}
+const start = () => boot().catch(e => {
+  const blocked = /denied|NotAllowed|Permission/i.test(e.name+e.message);
+  $('msg').textContent = blocked
+    ? "Kamera bloklangan. Manzil qatoridagi qulf belgisini bosing → Kamera → Ruxsat berish, keyin sahifani yangilang."
+    : 'Xato: ' + (e.message||e) + ' (sahifani https orqali oching)';
+});
+$('go').onclick = start;
+start(); // sahifa ochilishi bilan ruxsat so'raydi
+</script>
+</body>
+</html>
